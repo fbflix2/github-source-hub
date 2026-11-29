@@ -40,12 +40,12 @@ export function WhatsAppNewContactNotice() {
     <Card>
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <CardTitle className="text-sm flex items-center gap-2"><Bell className="size-4 text-amber-500" /> Aviso automático para novos contatos</CardTitle>
+          <CardTitle className="text-sm flex items-center gap-2"><Bell className="size-4 text-amber-500" /> Resposta Automática de Atendimento (Aviso Geral)</CardTitle>
           {settings && <Badge variant={settings.enabled ? "default" : "secondary"}>{settings.enabled ? "Ativo" : "Desativado"}</Badge>}
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
-        <p className="text-xs text-muted-foreground">Responde uma única vez quando um número sem histórico no CRM envia uma nova mensagem individual. Não dispara para contatos antigos, grupos ou mensagens anteriores à ativação.</p>
+        <p className="text-xs text-muted-foreground">Responde uma única vez por contato e por ativação, para clientes e novos números que enviarem mensagens individuais. Clientes de revendedores, grupos e mensagens anteriores à ativação não recebem o aviso.</p>
         {query.isLoading ? <p className="text-xs text-muted-foreground">Carregando configuração...</p> : query.isError ? <p className="text-xs text-destructive">Não foi possível consultar o aviso. Verifique a conexão e as permissões administrativas.</p> : settings && <>
           <Textarea aria-label="Mensagem automática" value={message} maxLength={3000} rows={9} onChange={e => setMessage(e.target.value)} />
           <div className="flex flex-wrap items-center gap-2">
@@ -55,10 +55,11 @@ export function WhatsAppNewContactNotice() {
             </Button>
           </div>
           {settings.activated_at && <p className="text-xs text-muted-foreground">Última ativação: {new Date(settings.activated_at).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })}</p>}
+          <p className="text-xs text-muted-foreground">Resultado da última ativação</p>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {([["sent","Aceitos pela W-API"],["failed","Falhas"],["unknown","Sem confirmação"],["pending","Em processamento"]] as const).map(([key,label]) => <div key={key} className="rounded-lg border border-border p-2"><p className="text-xs text-muted-foreground">{label}</p><strong className="text-sm">{settings.counts?.[key] ?? "—"}</strong></div>)}
           </div>
-          <p className="text-xs text-muted-foreground">Falhas e envios sem confirmação não são repetidos automaticamente, para evitar mensagens duplicadas.</p>
+          <p className="text-xs text-muted-foreground">Falhas e envios sem confirmação não são repetidos na mesma ativação, para evitar duplicidade. Uma nova ativação inicia um novo período de resposta.</p>
         </>}
       </CardContent>
     </Card>

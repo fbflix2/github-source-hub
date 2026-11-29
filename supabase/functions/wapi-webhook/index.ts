@@ -44,14 +44,22 @@ Deno.serve(async (req) => {
 
 
   // A notice is only claimed for a fresh, authenticated W-API received event.
-  // The database atomically excludes known contacts and deduplicates retries.
+  // The database excludes reseller clients and atomically claims one attempt per activation.
   async function claimNewContactNotice(body: any, eventLower: string, phone: string, messageId: unknown, rawChat: string, messageType: string, fromMe: unknown): Promise<string | null> {
     try {
       const secret = new URL(req.url).searchParams.get("wa_notice_key") || "";
       if (!WAPI_TOKEN || !WAPI_INSTANCE_ID || !/^[a-f0-9]{64}$/.test(secret)) return null;
       if (eventLower !== "webhookreceived" || fromMe !== false || messageType === "reaction") return null;
       if (String(body.instanceId || body.data?.instanceId || "") !== WAPI_INSTANCE_ID) return null;
-      if (/@g\.us|@broadcast|status@|@lid/i.test(rawChat) || !/^\d{8,15}$/.test(phone) || typeof messageId !== "string") return null;
+      if (/@g\.us|@broadcast|status@/i.test(rawChat) || !/^\d{8,15}$/.test(phone) || typeof messageId !== "string") return null;
+      // A LID is not a phone number. Require a real individual sender for incoming LID chats.
+      const sender = String(body.sender?.id || body.data?.sender?.id || body.participant || body.data?.participant ||
+        body.key?.participant || body.message?.key?.participant || body.data?.key?.participant || body.data?.message?.key?.participant || "");
+      if (/@g\.us|@broadcast|status@/i.test(sender)) return null;
+      if (/@lid/i.test(rawChat)) {
+        const realSender = sender.match(/^\+?(\d{8,15})(?:@(?:s\.whatsapp\.net|c\.us))?$/i);
+        if (!realSender || realSender[1] !== phone) return null;
+      }
       if (String(body.connectedPhone || body.data?.connectedPhone || "").replace(/\D/g, "") === phone) return null;
       const moment = Number(body.moment ?? body.data?.moment);
       if (!Number.isFinite(moment) || moment <= 0) return null;
@@ -94,11 +102,11 @@ Deno.serve(async (req) => {
     if (error) console.error("Notice result save failed:", error.code);
     // Preserve one CRM message; delivery callbacks can update the same provider ID.
     if (status === "sent" && providerId) {
-      const { error: crmError } = await admin.from("whatsapp_messages").upsert({
+      const { error: crmError } = await admin.from("whatsapp_messages").insert({
         phone, wapi_message_id: providerId, direction: "out", from_me: true,
         body: message, message_type: "text", status: "sent",
-      }, { onConflict: "wapi_message_id", ignoreDuplicates: true });
-      if (crmError) console.error("Notice CRM save failed:", crmError.code);
+      });
+      if (crmError && crmError.code !== "23505") console.error("Notice CRM save failed:", crmError.code);
     }
   }
 
@@ -290,7 +298,7 @@ Deno.serve(async (req) => {
     const mcKeys = Object.keys(mc || {}).filter((k) => k !== "messageContextInfo");
     const isProtocolOnly =
       (mcKeys.length === 0 && !replyMessage) ||
-      mcKeys.every((k) => k === "protocolMessage" || k === "senderKeyDistributionMessage" || k === "secretEncryptedMessage");
+      (mcKeys.length > 0 && mcKeys.every((k) => k === "protocolMessage" || k === "senderKeyDistributionMessage" || k === "secretEncryptedMessage"));
     if (phone && !isGroup && !isLid && !isStatusEvent && !isProtocolOnly) {
       const hasVisibleContent = !!replyMessage || !!mc?.conversation || !!mc?.extendedTextMessage || !!mc?.imageMessage || !!mc?.audioMessage || !!mc?.videoMessage || !!mc?.documentMessage || !!mc?.reactionMessage || !!mc?.stickerMessage || !!body.message?.imageUrl || !!body.message?.audioUrl || !!body.message?.videoUrl || !!body.data?.message?.imageUrl;
       const isIn = fromMe === false && (body.type === "ReceivedCallback" || eventLower === "webhookreceived" || eventLower === "messages.upsert" || hasVisibleContent);
@@ -376,21 +384,17 @@ Deno.serve(async (req) => {
             raw: body,
           };
           const notice = isIn && !isOut ? await claimNewContactNotice(body, eventLower, phone, messageId, rawChatStr, msgType, fromMe) : null;
-          const saved = messageId
-            ? await admin.from("whatsapp_messages").upsert(row, { onConflict: "wapi_message_id" })
-            : await admin.from("whatsapp_messages").insert(row);
-          if (saved.error) {
-            if (notice) await admin.from("wa_new_contact_notice_attempts").update({
-              status: "failed", error: "Mensagem recebida não persistida no CRM.", completed_at: new Date().toISOString(),
-            }).eq("phone", phone).eq("source_message_id", messageId);
-            console.error("CRM insert error:", saved.error.code);
-          } else if (notice) {
-            // Do not block the W-API acknowledgment with an additional network request.
+          // The CRM has a partial unique index on message ID. PostgREST upsert
+          // cannot infer it without its predicate; insert and handle duplicate deliveries.
+          // The independently authenticated atomic notice claim is not contingent on CRM storage.
+          if (notice) {
             const job = sendClaimedNotice(phone, messageId, notice).catch(() => console.error("Notice send task failed"));
             const runtime = (globalThis as any).EdgeRuntime;
             if (typeof runtime?.waitUntil === "function") runtime.waitUntil(job);
             else await job;
           }
+          const saved = await admin.from("whatsapp_messages").insert(row);
+          if (saved.error && saved.error.code !== "23505") console.error("CRM insert error:", saved.error.code);
         } catch (e) {
           console.error("CRM insert error:", e);
         }

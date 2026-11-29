@@ -65,7 +65,9 @@ Deno.serve(async (req) => {
     if (currentError || !current) return reply({ error: "Configuração indisponível." }, 500);
     const statuses = ["sent", "failed", "unknown", "pending"] as const;
     const counts = await Promise.all(statuses.map(async status => {
-      const { count, error } = await admin.from("wa_new_contact_notice_attempts").select("phone", { count: "exact", head: true }).eq("status", status);
+      if (!current.activated_at) return [status, 0] as const;
+      const { count, error } = await admin.from("wa_new_contact_notice_attempts").select("phone", { count: "exact", head: true })
+        .eq("status", status).eq("activation_at", current.activated_at);
       return [status, error ? null : count] as const;
     }));
     return reply({ success: true, ...current, counts: Object.fromEntries(counts) });
