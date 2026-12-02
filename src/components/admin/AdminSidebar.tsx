@@ -51,7 +51,7 @@ import {
   Wallet,
   BarChart3,
   Building2,
-  HardDrive
+  HardDrive,
   Activity,
 } from "lucide-react";
 
