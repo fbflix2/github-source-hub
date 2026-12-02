@@ -163,7 +163,16 @@ import { MainLayout } from "./components/layout/MainLayout";
 import { CartProvider } from "./contexts/CartContext";
 import { FloatingCart } from "./components/FloatingCart";
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 5 * 60 * 1000,
+      gcTime: 15 * 60 * 1000,
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
 
 async function checkIsReseller(userId: string) {
   const { data } = await supabase
@@ -426,13 +435,14 @@ function AuthenticatedApp({ user, onLogout }: { user: User; onLogout: () => void
 }
 
 const App = () => {
-  useTeamPresenceTracker();
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
+  useTeamPresenceTracker(user?.id);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let mounted = true;
+    let previousUserId: string | null = null;
     const loadingTimeout = window.setTimeout(() => {
       if (!mounted) return;
       console.warn('[auth] Initialization timeout, forcing unauthenticated state');
@@ -444,6 +454,9 @@ const App = () => {
     const finishAuthInit = (nextSession: Session | null) => {
       if (!mounted) return;
       window.clearTimeout(loadingTimeout);
+      const nextUserId = nextSession?.user.id ?? null;
+      if (previousUserId !== nextUserId) queryClient.clear();
+      previousUserId = nextUserId;
       setSession(nextSession);
       setUser(nextSession?.user ?? null);
       setLoading(false);
