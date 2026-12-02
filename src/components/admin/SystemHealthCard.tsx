@@ -34,8 +34,20 @@ export function SystemHealthCard() {
       return data as unknown as SystemHealth;
     },
     staleTime: 60 * 1000,
+    refetchInterval: 60 * 1000,
+    refetchIntervalInBackground: false,
   });
 
+  const { data: canCleanup } = useQuery({
+    queryKey: ["system-health-cleanup-permission"],
+    queryFn: async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return false;
+      const { data, error } = await supabase.rpc("has_role", { _user_id: user.id, _role: "admin" });
+      return !error && data === true;
+    },
+    staleTime: 0,
+  });
   const cleanup = useMutation({
     mutationFn: async () => {
       const { data, error } = await supabase.rpc("admin_run_system_cleanup" as any);
@@ -46,6 +58,7 @@ export function SystemHealthCard() {
       const freed = Math.max(0, Number(res?.before?.logs_mb || 0) - Number(res?.after?.logs_mb || 0));
       toast.success(`Limpeza concluída · ${freed.toFixed(1)} MB liberados`);
       qc.invalidateQueries({ queryKey: ["admin-system-health"] });
+      qc.invalidateQueries({ queryKey: ["admin-system-health-events"] });
     },
     onError: (e: any) => toast.error("Falha na limpeza: " + (e?.message || "erro desconhecido")),
   });
@@ -68,8 +81,8 @@ export function SystemHealthCard() {
           </div>
         </div>
         <Button
-          onClick={() => cleanup.mutate()}
-          disabled={cleanup.isPending}
+          onClick={() => { if (canCleanup && window.confirm("Executar a limpeza dos registros internos agora?")) cleanup.mutate(); }}
+          disabled={cleanup.isPending || !canCleanup || !!error || !data}
           className="bg-primary hover:bg-red-700 text-white font-bold py-3 px-6 rounded-xl flex items-center gap-2 shadow-lg shadow-primary/20"
         >
           {cleanup.isPending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Sparkles className="w-5 h-5" />}
