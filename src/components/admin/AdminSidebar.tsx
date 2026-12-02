@@ -52,6 +52,7 @@ import {
   BarChart3,
   Building2,
   HardDrive
+  Activity,
 } from "lucide-react";
 
 interface SubItem {
@@ -148,6 +149,7 @@ const allMenuItems: MenuItem[] = [
     { title: "Feedbacks", icon: Star, path: "/admin/configuracoes/feedbacks" },
     { title: "Criativos Afiliados", icon: Image, path: "/admin/configuracoes/criativos" },
     { title: "Usuários e Acessos", icon: ShieldCheck, path: "/admin/configuracoes/usuarios" },
+    { title: "Saúde do Sistema", icon: Activity, path: "/admin/configuracoes/saude" },
     { title: "Departamentos", icon: Building2, path: "/admin/configuracoes/departamentos" },
     { title: "API | Token", icon: Key, path: "/admin/api" },
     { title: "Clientes Migrados", icon: Users, path: "/admin/configuracoes/migrados" },
