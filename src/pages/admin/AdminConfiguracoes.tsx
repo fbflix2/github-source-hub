@@ -41,6 +41,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import ModeratorPermissionsModal from "@/components/admin/ModeratorPermissionsModal";
 import { AdminMfaSetup } from "@/components/admin/AdminMfaSetup";
+import { SystemHealthCard } from "@/components/admin/SystemHealthCard";
 interface TeamMember {
   user_id: string;
   name: string;
@@ -272,6 +273,8 @@ export default function AdminConfiguracoes() {
       </header>
 
       <AdminMfaSetup />
+
+      <SystemHealthCard />
 
       {/* Team Members */}
       <section className="bg-[rgba(20,20,20,0.6)] backdrop-blur-xl border border-white/[0.08] rounded-2xl overflow-hidden p-6 md:p-8">

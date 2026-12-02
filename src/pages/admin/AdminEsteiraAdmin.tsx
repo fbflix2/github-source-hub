@@ -289,10 +289,11 @@ export default function AdminEsteiraAdmin() {
       })
       .subscribe();
 
-    // Fallback polling every 10s to ensure data stays fresh
+    // Fallback polling (realtime already pushes changes); pauses when the tab is hidden
     const pollInterval = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
       fetchProfiles();
-    }, 10000);
+    }, 30000);
 
     return () => {
       supabase.removeChannel(profilesChannel);

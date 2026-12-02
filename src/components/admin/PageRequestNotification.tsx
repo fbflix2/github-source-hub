@@ -55,10 +55,14 @@ export function PageRequestNotification() {
     }
   }, []);
 
-  // Initial fetch + polling fallback every 15s
+  // Initial fetch + polling fallback (realtime handles instant updates;
+  // this safety net runs every 60s and pauses when the tab is hidden)
   useEffect(() => {
     fetchRequests();
-    const interval = setInterval(fetchRequests, 15000);
+    const interval = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      fetchRequests();
+    }, 60000);
     return () => clearInterval(interval);
   }, [fetchRequests]);
 
