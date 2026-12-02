@@ -88,6 +88,7 @@ import AdminBanners from "./pages/admin/AdminBanners";
 import AdminNotificacoes from "./pages/admin/AdminNotificacoes";
 import AdminTermos from "./pages/admin/AdminTermos";
 import AdminConfiguracoes from "./pages/admin/AdminConfiguracoes";
+import AdminSaudeSistema from "@/pages/admin/AdminSaudeSistema";
 import AdminCriativos from "./pages/admin/AdminCriativos";
 import AdminPlataforma from "./pages/admin/AdminPlataforma";
 import AdminApi from "./pages/admin/AdminApi";
@@ -650,6 +651,7 @@ const App = () => {
                   <Route path="notificacoes" element={<AdminNotificacoes />} />
                   <Route path="termos" element={<AdminTermos />} />
                   <Route path="configuracoes" element={<AdminConfiguracoes />} />
+                  <Route path="configuracoes/saude" element={<AdminSaudeSistema />} />
                   <Route path="configuracoes/plataforma" element={<AdminPlataforma />} />
                   <Route path="configuracoes/usuarios" element={<AdminConfiguracoes />} />
                   <Route path="configuracoes/bloco-padrao" element={<AdminBlocoPadrao />} />
