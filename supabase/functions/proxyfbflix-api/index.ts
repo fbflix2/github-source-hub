@@ -254,17 +254,42 @@ function buildStaticWebshareRawData(proxy: any, currentRaw: Record<string, any> 
 }
 
 async function getAssignedProxyIds(supabase: any, userId?: string) {
-  // We want to be VERY aggressive in finding assigned proxies to avoid duplicates.
-  // We include ALL types that might use Webshare proxies and all "live" statuses.
-  const { data: existSubs } = await supabase
-    .from("subscriptions")
-    .select("user_id, raw_data")
-    .in("status", ["active", "expiring", "processing", "past_due", "expired", "cancelled", "canceled"]);
+  // Paginate ALL live/active subscriptions so PostgREST's 1000-row cap never drops active proxies.
+  const liveStatuses = ["active", "expiring", "processing", "past_due", "grace"];
+  const existSubs: any[] = [];
+  const PAGE_SIZE = 1000;
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from("subscriptions")
+      .select("user_id, raw_data")
+      .in("status", liveStatuses)
+      .range(from, from + PAGE_SIZE - 1);
+    if (error || !data || data.length === 0) break;
+    existSubs.push(...data);
+    if (data.length < PAGE_SIZE) break;
+  }
 
   const assignedIds = new Set<string>();
   const assignedIPs = new Set<string>();
   const userIPs = new Set<string>();
-  
+
+  // Separately fetch this user's own historical IPs (including expired/cancelled) so we don't repeat them.
+  if (userId) {
+    const { data: userHist } = await supabase
+      .from("subscriptions")
+      .select("raw_data")
+      .eq("user_id", userId)
+      .limit(500);
+    for (const s of (userHist || [])) {
+      const raw = (s.raw_data || {}) as Record<string, any>;
+      const ip = raw.proxy_address || raw.ip;
+      if (ip) userIPs.add(String(ip));
+      if (Array.isArray(raw.used_ips)) {
+        raw.used_ips.forEach((uip: any) => userIPs.add(String(uip)));
+      }
+    }
+  }
+
   for (const s of (existSubs || [])) {
     const raw = (s.raw_data || {}) as Record<string, any>;
     

@@ -513,17 +513,24 @@ Deno.serve(async (req) => {
                 if (!targetCountry) targetCountry = "BR"; // Default to BR
                 console.log(`[webhook-webshare] Target country: ${targetCountry}`);
 
-                // Get already-assigned proxy IDs to exclude them
-                const { data: existingWsSubs } = await supabase
-                  .from("subscriptions")
-                  .select("raw_data")
-                  .eq("type", "webshare")
-                  .in("status", ["active", "expiring"]);
+                // Get ALL already-assigned proxy IDs across all live statuses and proxy types (paginated)
+                const existingWsSubs: any[] = [];
+                for (let from = 0; ; from += 1000) {
+                  const { data: pageRows, error: pageErr } = await supabase
+                    .from("subscriptions")
+                    .select("raw_data")
+                    .in("status", ["active", "expiring", "processing", "past_due", "grace"])
+                    .range(from, from + 999);
+                  if (pageErr || !pageRows || pageRows.length === 0) break;
+                  existingWsSubs.push(...pageRows);
+                  if (pageRows.length < 1000) break;
+                }
 
                 const assignedIds = new Set<string>();
                 for (const sub of (existingWsSubs || [])) {
                   const raw = (sub.raw_data || {}) as Record<string, any>;
                   if (raw.webshare_proxy_id) assignedIds.add(String(raw.webshare_proxy_id));
+                  if (raw.fbflix_proxy_id) assignedIds.add(String(raw.fbflix_proxy_id));
                 }
 
                 const itemQty = oi.quantity || 1;

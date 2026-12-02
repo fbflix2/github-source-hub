@@ -207,16 +207,24 @@ async function fulfillOrder(supabase: any, orderId: string, userId: string) {
              for (const ind of usIndicators) { if (searchText.includes(ind)) { targetCountry = "US"; break; } }
           }
 
-          // Get assigned proxies - VERY aggressive to avoid duplicates
-          const { data: existingSubs } = await supabase
-            .from("subscriptions").select("raw_data")
-            .eq("type", "webshare").in("status", ["active", "expiring", "processing", "past_due"]);
+          // Get ALL assigned proxies across all live statuses and proxy types (paginated past 1000-row cap)
+          const existingSubs: any[] = [];
+          for (let from = 0; ; from += 1000) {
+            const { data: pageRows, error: pageErr } = await supabase
+              .from("subscriptions").select("raw_data")
+              .in("status", ["active", "expiring", "processing", "past_due", "grace"])
+              .range(from, from + 999);
+            if (pageErr || !pageRows || pageRows.length === 0) break;
+            existingSubs.push(...pageRows);
+            if (pageRows.length < 1000) break;
+          }
           
           const assignedIds = new Set<string>();
           const assignedIPs = new Set<string>();
           for (const s of (existingSubs || [])) {
             const raw = (s.raw_data || {}) as Record<string, any>;
             if (raw.webshare_proxy_id) assignedIds.add(String(raw.webshare_proxy_id));
+            if (raw.fbflix_proxy_id) assignedIds.add(String(raw.fbflix_proxy_id));
             if (raw.proxy_address) assignedIPs.add(String(raw.proxy_address));
             
             // Check pack data
