@@ -10,7 +10,7 @@ export type Database = {
   // Allows to automatically instantiate createClient with right options
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
-    PostgrestVersion: "14.1"
+    PostgrestVersion: "14.5"
   }
   public: {
     Tables: {
@@ -5705,6 +5705,34 @@ export type Database = {
         }
         Relationships: []
       }
+      system_health_events: {
+        Row: {
+          created_at: string
+          details: NonNullable<Json>
+          id: string
+          kind: string
+          level: string
+          triggered_by: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          details?: NonNullable<Json>
+          id?: string
+          kind: string
+          level?: string
+          triggered_by?: string | null
+        }
+        Update: {
+          created_at?: string
+          details?: NonNullable<Json>
+          id?: string
+          kind?: string
+          level?: string
+          triggered_by?: string | null
+        }
+        Relationships: []
+      }
       team_messages: {
         Row: {
           content: string
@@ -6742,8 +6770,24 @@ export type Database = {
     }
     Functions: {
       _supplier_enc_key: { Args: Record<PropertyKey, never>; Returns: string }
+      _system_cleanup_logs: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      _system_health_snapshot: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      admin_get_system_health: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       admin_refund_and_restock_order: {
         Args: { _credit_wallet?: boolean; _order_id: string }
+        Returns: Json
+      }
+      admin_run_system_cleanup: {
+        Args: Record<PropertyKey, never>
         Returns: Json
       }
       bm_supplier_admin_update: {
@@ -6933,6 +6977,10 @@ export type Database = {
           status: string
           type: string
         }[]
+      }
+      system_auto_maintenance: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
       }
       validate_coupon:
         | {
