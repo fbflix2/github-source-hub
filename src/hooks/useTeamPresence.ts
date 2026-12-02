@@ -1,8 +1,8 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 
-const HEARTBEAT_INTERVAL = 30_000; // 30 seconds
-const ONLINE_THRESHOLD = 90_000; // 90 seconds — if no heartbeat within this, consider offline
+const HEARTBEAT_INTERVAL = 60_000; // 60 seconds
+const ONLINE_THRESHOLD = 150_000; // 150 seconds — if no heartbeat within this, consider offline
 
 // Global state
 let globalOnlineIds = new Set<string>();
@@ -36,77 +36,40 @@ async function sendHeartbeat(userId: string) {
 }
 
 /**
- * Marks the user as offline in the database.
- */
-async function markOffline(userId: string) {
-  try {
-    await supabase
-      .from("user_presence")
-      .update({ is_online: false, last_seen_at: new Date().toISOString() })
-      .eq("user_id", userId);
-  } catch {
-    // best-effort
-  }
-}
-
-/**
  * Hook that sends heartbeats to the user_presence table.
- * Call from App component so it runs for every logged-in user.
+ * Only verified staff send heartbeats.
  */
-export function useTeamPresenceTracker() {
+export function useTeamPresenceTracker(userId: string | undefined) {
   useEffect(() => {
-    let intervalId: ReturnType<typeof setInterval> | null = null;
-    let userId: string | null = null;
+    if (!userId) return;
     let cancelled = false;
-
-    const start = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (cancelled || !user) return;
-      userId = user.id;
-
-      // Send first heartbeat immediately
-      await sendHeartbeat(userId);
-
-      // Then send every 30s
-      intervalId = setInterval(() => {
-        if (userId) sendHeartbeat(userId);
-      }, HEARTBEAT_INTERVAL);
+    let staff = false;
+    let busy = false;
+    let lastSent = 0;
+    const tick = async () => {
+      if (cancelled || busy || document.visibilityState !== "visible") return;
+      if (Date.now() - lastSent < HEARTBEAT_INTERVAL) return;
+      busy = true;
+      try {
+        const { data, error } = await supabase.from("user_roles")
+          .select("role").eq("user_id", userId).in("role", ["admin", "moderator"]);
+        staff = !error && !!data?.length;
+        if (!cancelled && staff && document.visibilityState === "visible") {
+          lastSent = Date.now();
+          await sendHeartbeat(userId);
+        }
+      } finally { busy = false; }
     };
-
-    start();
-
-    // Mark offline when tab is closed
-    const handleBeforeUnload = () => {
-      if (userId) {
-        // Use sendBeacon for reliability on tab close
-        const url = `${import.meta.env.VITE_SUPABASE_URL || "https://mxnlerkeygfvdnznoxld.supabase.co"}/rest/v1/user_presence?user_id=eq.${userId}`;
-        const body = JSON.stringify({ is_online: false, last_seen_at: new Date().toISOString() });
-        navigator.sendBeacon?.(url, new Blob([body], { type: "application/json" }));
-      }
-    };
-
-    // Also handle visibility changes — keep heartbeat alive even when minimized
-    const handleVisibility = () => {
-      if (document.visibilityState === "visible" && userId) {
-        sendHeartbeat(userId);
-      }
-    };
-
-    if (typeof window !== "undefined") {
-      window.addEventListener("beforeunload", handleBeforeUnload);
-      document.addEventListener("visibilitychange", handleVisibility);
-    }
-
+    const run = () => { void tick().catch(err => console.warn("[presence]", err)); };
+    run();
+    const interval = setInterval(run, HEARTBEAT_INTERVAL);
+    document.addEventListener("visibilitychange", run);
     return () => {
       cancelled = true;
-      if (intervalId) clearInterval(intervalId);
-      if (typeof window !== "undefined") {
-        window.removeEventListener("beforeunload", handleBeforeUnload);
-        document.removeEventListener("visibilitychange", handleVisibility);
-      }
-      if (userId) markOffline(userId);
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", run);
     };
-  }, []);
+  }, [userId]);
 }
 
 /**
@@ -120,8 +83,9 @@ export function useOnlineUsers(): Set<string> {
     const handler = (ids: Set<string>) => setOnline(ids);
     listeners.add(handler);
 
-    // Fetch immediately + poll every 15s
+    // Fetch immediately + poll every 30s
     const fetchOnline = async () => {
+      if (document.visibilityState !== "visible") return;
       try {
         // Get all staff user IDs
         const { data: roles } = await supabase
@@ -150,7 +114,7 @@ export function useOnlineUsers(): Set<string> {
     };
 
     fetchOnline();
-    const pollId = setInterval(fetchOnline, 15_000);
+    const pollId = setInterval(fetchOnline, 30_000);
 
     return () => {
       listeners.delete(handler);
