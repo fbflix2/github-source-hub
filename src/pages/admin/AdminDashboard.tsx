@@ -16,6 +16,21 @@ import { AdminPushToggle } from "@/components/admin/AdminPushToggle";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 
+// Cache em memória dos dados pesados do Dashboard: ao voltar para a tela
+// os números aparecem na hora, sem baixar tudo de novo.
+const DASH_CACHE_TTL = 3 * 60 * 1000;
+const dashCache = new Map<string, { at: number; promise: Promise<any> }>();
+function dashCached<T>(key: string, fn: () => Promise<T>, force = false): Promise<T> {
+  const hit = dashCache.get(key);
+  if (!force && hit && Date.now() - hit.at < DASH_CACHE_TTL) return hit.promise;
+  const promise = fn().catch((err) => {
+    dashCache.delete(key);
+    throw err;
+  });
+  dashCache.set(key, { at: Date.now(), promise });
+  return promise;
+}
+
 interface PendingItem {
   id: string;
   type: "pix_pending" | "order_pending";
@@ -109,7 +124,7 @@ export default function AdminDashboard() {
   };
 
   useEffect(() => {
-    async function fetchStats() {
+    async function fetchStats(force = false) {
       try {
       const fetchAllOrders = async () => {
         let all: any[] = [];
@@ -209,13 +224,13 @@ export default function AdminDashboard() {
         supabase.from("wallet_transactions").select("id", { count: "exact", head: true }),
         supabase.rpc("get_total_wallet_balance"),
         supabase.from("products").select("id, available"),
-        fetchAllOrders(),
-        fetchAllOrderItems(),
+        dashCached("orders", fetchAllOrders, force),
+        dashCached("order_items", fetchAllOrderItems, force),
         supabase.from("product_categories").select("id, name, slug"),
         supabase.from("payments").select("id", { count: "exact", head: true }).eq("status", "pending"),
-        fetchAllPaidInvoices(),
-        fetchAllWalletPurchases(),
-        fetchAllCompletedPayments(),
+        dashCached("invoices", fetchAllPaidInvoices, force),
+        dashCached("wallet", fetchAllWalletPurchases, force),
+        dashCached("payments", fetchAllCompletedPayments, force),
       ]);
 
       setTotalClients(loggedInRes.count ?? 0);
@@ -465,22 +480,28 @@ export default function AdminDashboard() {
     }
     fetchStats();
 
-    // Realtime: update dashboard when orders change
+    // Realtime: atualização agrupada (várias mudanças seguidas = 1 recarga)
+    let debounce: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (debounce) clearTimeout(debounce);
+      debounce = setTimeout(() => fetchStats(true), 5000);
+    };
     const channel = supabase
       .channel("dashboard-orders-realtime")
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "orders" },
-        () => { fetchStats(); }
+        scheduleRefresh
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "payments" },
-        () => { fetchStats(); }
+        scheduleRefresh
       )
       .subscribe();
 
     return () => {
+      if (debounce) clearTimeout(debounce);
       supabase.removeChannel(channel);
     };
   }, []);

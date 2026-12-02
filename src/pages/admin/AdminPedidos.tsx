@@ -71,6 +71,23 @@ interface OrderWithDetails {
 
 const ITEMS_PER_PAGE = 15;
 
+// Cache em memória: ao voltar para a tela, os pedidos aparecem na hora e
+// são atualizados em segundo plano (sem spinner de tela cheia).
+let ordersCache: any[] | null = null;
+
+async function runLimited<T>(tasks: (() => Promise<T>)[], limit = 4): Promise<T[]> {
+  const results: T[] = new Array(tasks.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
+    while (next < tasks.length) {
+      const idx = next++;
+      results[idx] = await tasks[idx]();
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 const statusConfig: Record<string, { label: string; dot: string; badge: string }> = {
   completed: { label: "Concluído", dot: "bg-green-400", badge: "bg-green-500/10 text-green-400 ring-green-500/20" },
   processing: { label: "Processando", dot: "bg-yellow-400 animate-pulse", badge: "bg-yellow-500/10 text-yellow-400 ring-yellow-500/20" },
@@ -86,8 +103,8 @@ const formatDate = (d: string) => {
 
 export default function AdminPedidos() {
   const navigate = useNavigate();
-  const [orders, setOrders] = useState<OrderWithDetails[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [orders, setOrders] = useState<OrderWithDetails[]>(() => (ordersCache as OrderWithDetails[]) || []);
+  const [loading, setLoading] = useState(() => !ordersCache);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("todos");
   const [currentPage, setCurrentPage] = useState(1);
@@ -167,15 +184,20 @@ export default function AdminPedidos() {
   useEffect(() => {
     fetchOrders();
 
-    // Realtime: auto-refresh when orders change
+    // Realtime: atualização silenciosa e agrupada (evita recarregar tudo a cada mudança)
+    let debounce: ReturnType<typeof setTimeout> | null = null;
     const channel = supabase
       .channel("admin-orders-realtime")
       .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, () => {
-        fetchOrders();
+        if (debounce) clearTimeout(debounce);
+        debounce = setTimeout(() => fetchOrders(), 3000);
       })
       .subscribe();
 
-    return () => { supabase.removeChannel(channel); };
+    return () => {
+      if (debounce) clearTimeout(debounce);
+      supabase.removeChannel(channel);
+    };
   }, []);
 
   async function handleRefundOrder() {
@@ -203,7 +225,8 @@ export default function AdminPedidos() {
   }
 
   async function fetchOrders() {
-    setLoading(true);
+    // Só mostra o spinner de tela cheia quando ainda não há nada para exibir
+    if (!ordersCache) setLoading(true);
     // (function body continues below)
 
     // Paginate orders fetch to avoid the 1000 row default limit
@@ -241,9 +264,9 @@ export default function AdminPedidos() {
       return out;
     };
 
-    // Fetch order_items in chunks with internal pagination
-    const itemsAll: any[] = [];
-    for (const chunk of chunks(orderIds)) {
+    // Busca itens e perfis em paralelo (com limite de concorrência)
+    const fetchItemsChunk = async (chunk: string[]) => {
+      const out: any[] = [];
       let p = 0;
       while (true) {
         const { data } = await supabase
@@ -252,37 +275,43 @@ export default function AdminPedidos() {
           .in("order_id", chunk)
           .range(p * PAGE_SIZE, p * PAGE_SIZE + PAGE_SIZE - 1);
         if (!data || data.length === 0) break;
-        itemsAll.push(...data);
+        out.push(...data);
         if (data.length < PAGE_SIZE) break;
         p++;
       }
-    }
-
-    // Fetch profiles in chunks
-    const profilesAll: any[] = [];
-    for (const chunk of chunks(userIds)) {
+      return out;
+    };
+    const fetchProfilesChunk = async (chunk: string[]) => {
       const { data } = await supabase
         .from("profiles")
         .select("user_id, full_name")
         .in("user_id", chunk);
-      if (data) profilesAll.push(...data);
-    }
+      return data || [];
+    };
+    const [itemsChunks, profileChunks] = await Promise.all([
+      runLimited(chunks(orderIds).map((c) => () => fetchItemsChunk(c)), 4),
+      runLimited(chunks(userIds).map((c) => () => fetchProfilesChunk(c)), 4),
+    ]);
+    const itemsAll: any[] = itemsChunks.flat();
+    const profilesAll: any[] = profileChunks.flat();
 
     const itemsRes = { data: itemsAll };
     const profilesRes = { data: profilesAll };
 
     // Fetch stock items with 'ok' status to know which orders got positive feedback
     const orderItemIds = itemsAll.map(i => i.id);
-    const okStockAll: any[] = [];
-    const stockLinksAll: any[] = [];
-    for (const chunk of chunks(orderItemIds)) {
-      const [okRes, linkRes] = await Promise.all([
-        supabase.from("stock_items").select("order_item_id").in("order_item_id", chunk).eq("status", "ok"),
-        supabase.from("stock_items").select("id, order_item_id").in("order_item_id", chunk).in("status", ["vendido", "ok"]),
-      ]);
-      if (okRes.data) okStockAll.push(...okRes.data);
-      if (linkRes.data) stockLinksAll.push(...linkRes.data);
-    }
+    const stockChunks = await runLimited(
+      chunks(orderItemIds).map((chunk) => async () => {
+        const [okRes, linkRes] = await Promise.all([
+          supabase.from("stock_items").select("order_item_id").in("order_item_id", chunk).eq("status", "ok"),
+          supabase.from("stock_items").select("id, order_item_id").in("order_item_id", chunk).in("status", ["vendido", "ok"]),
+        ]);
+        return { ok: okRes.data || [], links: linkRes.data || [] };
+      }),
+      4,
+    );
+    const okStockAll: any[] = stockChunks.flatMap((c) => c.ok);
+    const stockLinksAll: any[] = stockChunks.flatMap((c) => c.links);
     const okStockRes = { data: okStockAll };
     const stockLinksRes = { data: stockLinksAll };
 
@@ -292,8 +321,15 @@ export default function AdminPedidos() {
     // Fetch emails from auth via a simple approach - use user_id mapping
     const profileMap = new Map((profilesRes.data || []).map((p) => [p.user_id, p]));
 
+    // Agrupa itens por pedido uma única vez (evita varrer a lista inteira para cada pedido)
+    const itemsByOrder = new Map<string, any[]>();
+    for (const it of itemsRes.data || []) {
+      const arr = itemsByOrder.get(it.order_id);
+      if (arr) arr.push(it); else itemsByOrder.set(it.order_id, [it]);
+    }
+
     const enriched: OrderWithDetails[] = ordersData.map((order) => {
-      const items = (itemsRes.data || []).filter((i) => i.order_id === order.id).map(i => ({
+      const items = (itemsByOrder.get(order.id) || []).map(i => ({
         ...i,
         stock_item_id: stockItemMap.get(i.id) || null,
       }));
@@ -307,6 +343,7 @@ export default function AdminPedidos() {
       };
     });
 
+    ordersCache = enriched;
     setOrders(enriched);
     setLoading(false);
   }
