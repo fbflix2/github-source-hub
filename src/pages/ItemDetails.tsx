@@ -247,7 +247,7 @@ export default function ItemDetails() {
         .order("created_at", { ascending: true })
         .order("id", { ascending: true });
       const parents = (stockItems || []).filter(s => !s.parent_id);
-      const multiUnit = Number(itemData.quantity || 1) > 1 || parents.length > 1;
+      const multiUnit = parents.length > 1 || (Number(itemData.quantity || 1) > 1 && parents.length > 0);
       const unitIndex = requestedUnit === null ? null : Number(requestedUnit) - 1;
       const snapshots: Record<string, any>[] = Array.isArray(orderItemDeliveryData?.units) ? orderItemDeliveryData.units : [];
       const matchingParent = comboProfileId ? parents.find(s => stockItems?.some(child => child.parent_id === s.id && child.id === comboProfileId)) : undefined;
@@ -260,7 +260,7 @@ export default function ItemDetails() {
           ? parents[unitIndex]
           : matchingParent || (multiUnit ? parents[0] : preferredStockItem || parents[0] || stockItems?.[0]);
       const invalidUnit = unitIndex !== null && (!Number.isInteger(unitIndex) || unitIndex < 0 || unitIndex >= Number(itemData.quantity || 1));
-      if (invalidUnit || (requestedStockItemId && !mainStockItem) || (multiUnit && (!mainStockItem || stockError))) {
+      if (invalidUnit || (requestedStockItemId && !mainStockItem) || (multiUnit && (!mainStockItem || stockError)) || (requestedUnit !== null && Number(itemData.quantity || 1)>1 && !mainStockItem)) {
         setOrderItem(null); setStockData({}); setLoading(false); return;
       }
       const selectedSnapshot = mainStockItem ? snapshots.find(u => u.stock_item_id === mainStockItem.id) : undefined;
@@ -275,7 +275,8 @@ export default function ItemDetails() {
           const { data: childItems } = await supabase
             .from("stock_items")
             .select("*")
-            .eq("parent_id", mainStockItem.id);
+            .eq("parent_id", mainStockItem.id)
+            .is("deleted_at", null);
           linkedChildren = childItems || [];
         }
         const children = resolveComboChildren(linkedChildren, unitDelivery?.comboItems);
