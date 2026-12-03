@@ -14,6 +14,7 @@ interface ComboProfile {
   identificationLink: string | null;
   isReplaced?: boolean;
   type?: string | null;
+  parentStockItemId?: string;
 }
 
 interface OrderItem {
@@ -224,7 +225,7 @@ export default function Orders() {
       const { data: allStockItems } = await supabase
         .from("stock_items")
         .select("id, order_item_id, status, type, parent_id, name, identification, identification_link, created_at")
-        .in("order_item_id", itemIds.length > 0 ? itemIds : ["__none__"]);
+        .in("order_item_id", itemIds.length > 0 ? itemIds : ["__none__"]).is("deleted_at", null);
 
       // Separate parents (no parent_id) and children (have parent_id)
       const parentStockItems = (allStockItems || []).filter((s: any) => !s.parent_id).sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))||a.id.localeCompare(b.id));
@@ -272,6 +273,7 @@ export default function Orders() {
           .filter((child: any) => child.parent_id === parent.id)
           .map((child: any) => ({
             id: child.id,
+            parentStockItemId: parent.id,
             name: child.name || "Perfil",
             identification: child.identification || null,
             identificationLink: child.identification_link || null,
@@ -280,7 +282,7 @@ export default function Orders() {
           }));
 
         if (children.length > 0 || parent.type === "combo") {
-          comboProfilesByOrderItemId.set(parent.order_item_id, children);
+          comboProfilesByOrderItemId.set(parent.order_item_id, [...(comboProfilesByOrderItemId.get(parent.order_item_id)||[]), ...children]);
         }
       });
 
@@ -556,61 +558,28 @@ export default function Orders() {
                           }
 
                           // If it has combo profiles, expand them individually as they have distinct child profiles
-                          if (item.comboProfiles && item.comboProfiles.length > 0) {
-            // BM combos: keep as ONE grouped row (all BM links appear inside "Detalhes")
-            const allBmChildren = item.comboProfiles.every((c) => c.type === "bm");
-            if (allBmChildren) {
-              rows.push({
-                key: `bm-combo-${item.id}`,
-                name: item.name,
-                subtitle: `${item.comboProfiles.length} BMs neste combo`,
-                price: totalPrice,
-                totalPrice: totalPrice,
-                itemId: item.id,
-                isBlocked: !!item.isBlocked,
-                isReplaced: !!item.isReplaced,
-                replacedAt: item.replacedAt || null,
-                isBm: true,
-                isPage: false,
-                isProxy: false,
-              });
-              return;
-            }
+                          if (items.some(it => it.comboProfiles?.length)) {
                             items.forEach(it => {
-                              it.comboProfiles?.forEach((profile, idx) => {
-                                rows.push({
-                                  key: `combo-${profile.id}`,
-                                  name: `${it.name} • Item ${idx + 1}`,
-                                  subtitle: profile.identificationLink || profile.identification || profile.name,
-                                  price: it.price,
-                                  totalPrice: it.price,
-                                  itemId: it.id,
-                                  comboStockItemId: profile.id,
-                                  isBlocked: !!it.isBlocked,
-                                  isReplaced: !!profile.isReplaced,
-                                  replacedAt: profile.isReplaced ? (it.replacedAt || null) : null,
-                                  isBm: false,
-                                  isPage: false,
-                                  isProxy: false,
-                                  hidePrice: true
-                                });
-                              });
-                            });
-                          } else if (isBm) {
-                            // BMs: grouped row — all BM links open on a single "Detalhes"
-                            rows.push({
-                              key: `bm-group-${item.id}`,
-                              name: item.name,
-                              subtitle: totalQty > 1 ? `${totalQty} BMs neste pedido` : 'Ver dados de acesso',
-                              price: totalPrice,
-                              totalPrice: totalPrice,
-                              itemId: item.id,
-                              isBlocked: !!item.isBlocked,
-                              isReplaced: !!item.isReplaced,
-                              replacedAt: item.replacedAt || null,
-                              isBm: true,
-                              isPage: false,
-                              isProxy: false,
+                              const profiles = it.comboProfiles || [];
+                              for(let q=0;q<it.quantity;q++){
+                                const parent = it.unitStocks?.[q];
+                                const children = profiles.filter(profile => profile.parentStockItemId === parent?.id);
+                                if(children.length && children.some(profile=>profile.type!=="bm")){
+                                  children.forEach((profile,idx)=>rows.push({
+                                    key: `combo-${profile.id}`, name: `${it.name} • Unidade ${q+1} / Item ${idx+1}`,
+                                    subtitle: profile.name, price: it.price, totalPrice: it.price, itemId: it.id,
+                                    stockItemId: parent?.id, unitNumber:q+1, comboStockItemId:profile.id,
+                                    isBlocked: parent?.status==="bloqueado", isReplaced:!!profile.isReplaced,
+                                    replacedAt:profile.isReplaced?(it.replacedAt||null):null, isBm:profile.type==="bm", isPage:false,isProxy:false,hidePrice:true,
+                                  }));
+                                } else {
+                                  rows.push({
+                                    key:`combo-unit-${it.id}-${q}`,name:`${it.name} • Unidade ${q+1}`,subtitle:children.length?`${children.length} BMs neste combo`:`Unidade ${q+1} de ${it.quantity}`,
+                                    price:it.price,totalPrice:it.price,itemId:it.id,stockItemId:parent?.id,unitNumber:q+1,
+                                    isBlocked:parent?.status==="bloqueado",isReplaced:!!it.isReplaced,replacedAt:it.replacedAt||null,isBm,isPage,isProxy,
+                                  });
+                                }
+                              }
                             });
                           } else if (isProxy) {
                             // Proxies: grouped row linking to subscriptions
@@ -646,7 +615,7 @@ export default function Orders() {
                                   price: it.price,
                                   totalPrice: it.price,
                                   itemId: it.id,
-                                  isBlocked: !!it.isBlocked,
+                                  isBlocked: it.unitStocks?.[q] ? it.unitStocks[q].status==="bloqueado" : !!it.isBlocked,
                                   isReplaced: !!it.isReplaced,
                                   replacedAt: it.replacedAt || null,
                                   isBm,
