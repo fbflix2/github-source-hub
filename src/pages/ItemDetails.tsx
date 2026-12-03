@@ -70,6 +70,8 @@ export default function ItemDetails() {
   const { orderId, itemId } = useParams();
   const [searchParams] = useSearchParams();
   const comboProfileId = searchParams.get("profile"); // specific child stock_item_id
+  const requestedStockItemId = searchParams.get("stock_item_id");
+  const requestedUnit = searchParams.get("unit");
   const [showPassword, setShowPassword] = useState(false);
   const [showAssetTerms, setShowAssetTerms] = useState(false);
   const [showToken, setShowToken] = useState(false);
@@ -127,6 +129,8 @@ export default function ItemDetails() {
       setStockData({});
       setIsCombo(false);
       setComboChildren([]);
+      setBmLinks([]);
+      setBmNames([]);
       setIsBlocked(false);
       setIsConfirmedOk(false);
       if (!orderId || !itemId) { setLoading(false); return; }
@@ -174,7 +178,6 @@ export default function ItemDetails() {
 
       // Check delivery_data on order_item first
       if (orderItemDeliveryData) {
-        setStockData(orderItemDeliveryData);
         if (orderItemDeliveryData.pageRequestedAt) {
           setPageRequested(true);
           if (orderItemDeliveryData.pageProfileLinks) setProfileLinks(orderItemDeliveryData.pageProfileLinks);
@@ -236,20 +239,32 @@ export default function ItemDetails() {
       }
 
       // Fetch linked stock_item (including combo children)
-      const { data: stockItems } = await supabase
+      const { data: stockItems, error: stockError } = await supabase
         .from("stock_items")
         .select("*")
-        .eq("order_item_id", itemId);
-
-      const preferredStockItem = stockItems?.find((s: any) => {
-        if (s.parent_id) return false;
-        return (
-          (!!orderItemDeliveryData?.idPerfil && s.identification === orderItemDeliveryData.idPerfil) ||
-          (!!orderItemDeliveryData?.linkPerfil && s.identification_link === orderItemDeliveryData.linkPerfil)
-        );
-      }) || null;
-
-      const mainStockItem = preferredStockItem || stockItems?.find((s: any) => !s.parent_id) || stockItems?.[0] || null;
+        .eq("order_item_id", itemId)
+        .is("deleted_at", null)
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true });
+      const parents = (stockItems || []).filter(s => !s.parent_id);
+      const multiUnit = Number(itemData.quantity || 1) > 1 || parents.length > 1;
+      const unitIndex = requestedUnit === null ? null : Number(requestedUnit) - 1;
+      const snapshots: Record<string, any>[] = Array.isArray(orderItemDeliveryData?.units) ? orderItemDeliveryData.units : [];
+      const matchingParent = comboProfileId ? parents.find(s => stockItems?.some(child => child.parent_id === s.id && child.id === comboProfileId)) : undefined;
+      const preferredStockItem = parents.find(s =>
+        (!!orderItemDeliveryData?.idPerfil && s.identification === orderItemDeliveryData.idPerfil) ||
+        (!!orderItemDeliveryData?.linkPerfil && s.identification_link === orderItemDeliveryData.linkPerfil));
+      const mainStockItem = requestedStockItemId
+        ? parents.find(s => s.id === requestedStockItemId)
+        : unitIndex !== null
+          ? parents[unitIndex]
+          : matchingParent || (multiUnit ? parents[0] : preferredStockItem || parents[0] || stockItems?.[0]);
+      const invalidUnit = unitIndex !== null && (!Number.isInteger(unitIndex) || unitIndex < 0 || unitIndex >= Number(itemData.quantity || 1));
+      if (invalidUnit || (requestedStockItemId && !mainStockItem) || (multiUnit && (!mainStockItem || stockError))) {
+        setOrderItem(null); setStockData({}); setLoading(false); return;
+      }
+      const selectedSnapshot = mainStockItem ? snapshots.find(u => u.stock_item_id === mainStockItem.id) : undefined;
+      const unitDelivery = multiUnit ? selectedSnapshot : orderItemDeliveryData;
 
       {
         // Keep the existing order-scoped lookup; use only the already-authorized delivery snapshot as fallback.
@@ -263,7 +278,7 @@ export default function ItemDetails() {
             .eq("parent_id", mainStockItem.id);
           linkedChildren = childItems || [];
         }
-        const children = resolveComboChildren(linkedChildren, orderItemDeliveryData?.comboItems);
+        const children = resolveComboChildren(linkedChildren, unitDelivery?.comboItems);
         if (comboProfileId && !children.some(child => child.id === comboProfileId)) {
           setOrderItem(null); setLoading(false); return;
         }
@@ -295,9 +310,9 @@ export default function ItemDetails() {
 
           const mergedData = { ...baseData } as StockData & Record<string, any>;
 
-          if (orderItemDeliveryData) {
-            Object.entries(orderItemDeliveryData).forEach(([key, value]) => {
-              if (value !== undefined && value !== null && value !== "") {
+          if (unitDelivery) {
+            Object.entries(unitDelivery).forEach(([key, value]) => {
+              if (key !== "units" && key !== "comboItems" && key !== "stock_item_ids" && value !== undefined && value !== null && value !== "" && (!multiUnit || mergedData[key] == null || mergedData[key] === "")) {
                 mergedData[key] = value;
               }
             });
@@ -370,6 +385,21 @@ export default function ItemDetails() {
               if (name && !nameByUrl.get(url)) nameByUrl.set(url, name);
             };
 
+            // For a selected unit, never aggregate siblings or other stock units.
+            if (multiUnit || requestedStockItemId || requestedUnit !== null || comboProfileId) {
+              const sources = comboProfileId ? (stockItems || []).filter(s => s.id === comboProfileId) : (stockItems || []).filter(s => s.id === mainStockItem?.id || s.parent_id === mainStockItem?.id);
+              for (const s of sources) {
+                const d = (s.data && typeof s.data === "object" ? s.data : {}) as Record<string, any>;
+                for (const value of [s.identification_link,d.rawBmInput,d.linkBM,d.linkPerfil,...(Array.isArray(d.bmLinks)?d.bmLinks:[])]) {
+                  if(typeof value==="string") value.split("\n").forEach(line=>registerLine(line,d.nomeBM||s.name));
+                }
+              }
+              if (sources.length===0 && !multiUnit && unitDelivery) {
+                for (const value of [unitDelivery.linkPerfil,unitDelivery.rawBmInput,unitDelivery.linkBM,...(Array.isArray(unitDelivery.bmLinks)?unitDelivery.bmLinks:[])]) if(typeof value==="string") value.split("\n").forEach(line=>registerLine(line,unitDelivery.nomeBM));
+              }
+              const distinct = [...new Set(collectedLinks)];
+              if(distinct.length){setBmLinks(distinct);setBmNames(distinct.map(link=>nameByUrl.get(link)||""));}
+            } else {
             // Aggregate BM links from all items of THIS order that share the same product
             let allOrderItems: any[] = [{ id: itemData.id, delivery_data: itemData.delivery_data }];
             const { data: siblingItems } = await supabase
@@ -442,6 +472,7 @@ export default function ItemDetails() {
               setBmLinks(uniqueLinks);
               setBmNames(uniqueNames);
             }
+            }
           }
         }
       }
@@ -488,7 +519,7 @@ export default function ItemDetails() {
       setLoading(false);
     }
     fetchData();
-  }, [orderId, itemId, comboProfileId]);
+  }, [orderId, itemId, comboProfileId, requestedStockItemId, requestedUnit]);
 
   // Realtime: listen for delivery_data updates (admin confirming page)
   useEffect(() => {
