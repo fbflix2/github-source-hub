@@ -28,6 +28,7 @@ interface OrderItem {
   isReplaced?: boolean;
   replacedAt?: string;
   comboProfiles?: ComboProfile[];
+  unitStocks?: {id:string;name:string;status:string}[];
 }
 
 interface Order {
@@ -222,11 +223,11 @@ export default function Orders() {
       const itemIds = (itemsData || []).map((i) => i.id);
       const { data: allStockItems } = await supabase
         .from("stock_items")
-        .select("id, order_item_id, status, type, parent_id, name, identification, identification_link")
+        .select("id, order_item_id, status, type, parent_id, name, identification, identification_link, created_at")
         .in("order_item_id", itemIds.length > 0 ? itemIds : ["__none__"]);
 
       // Separate parents (no parent_id) and children (have parent_id)
-      const parentStockItems = (allStockItems || []).filter((s: any) => !s.parent_id);
+      const parentStockItems = (allStockItems || []).filter((s: any) => !s.parent_id).sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))||a.id.localeCompare(b.id));
       const childStockItems = (allStockItems || []).filter((s: any) => !!s.parent_id);
 
       // Also fetch children by parent_id if not already found via order_item_id
@@ -319,6 +320,7 @@ export default function Orders() {
             isReplaced: !!(i.delivery_data as any)?._replaced,
             replacedAt: (i.delivery_data as any)?._replaced_at || null,
             comboProfiles: comboProfilesByOrderItemId.get(i.id) || [],
+            unitStocks: parentStockItems.filter(s=>s.order_item_id===i.id).map(s=>({id:s.id,name:s.name||"",status:s.status})),
           })),
       })).filter(o => o.items.length > 0);
 
@@ -515,7 +517,7 @@ export default function Orders() {
                       {(() => {
                         // Group items by product_id to show them as single rows (like 5 BMs, 5 Profiles, etc.)
                         const SAFEBM_PRODUCT_ID = "e5118c63-ed52-4f4e-8983-f44c1ba0d17b";
-                        const rows: { key: string; name: string; subtitle: string; price: number; totalPrice: number; itemId: string; isBlocked: boolean; isReplaced: boolean; replacedAt: string | null; isBm: boolean; isPage: boolean; isProxy: boolean; isSafeBm?: boolean; hidePrice?: boolean; comboStockItemId?: string }[] = [];
+                        const rows: { key: string; name: string; subtitle: string; price: number; totalPrice: number; itemId: string; isBlocked: boolean; isReplaced: boolean; replacedAt: string | null; isBm: boolean; isPage: boolean; isProxy: boolean; isSafeBm?: boolean; hidePrice?: boolean; comboStockItemId?: string; stockItemId?: string; unitNumber?: number }[] = [];
                         
                         // Separate products into groups
                         const groupedItems = new Map<string, OrderItem[]>();
@@ -635,6 +637,8 @@ export default function Orders() {
                                 unitIndex += 1;
                                 rows.push({
                                   key: `unit-${it.id}-${q}`,
+                                  stockItemId: it.unitStocks?.[q]?.id,
+                                  unitNumber: q+1,
                                   name: totalUnits > 1 ? `${it.name} • Item ${unitIndex}` : it.name,
                                   subtitle: totalUnits > 1
                                     ? `Unidade ${unitIndex} de ${totalUnits}`
@@ -695,7 +699,7 @@ export default function Orders() {
                                   </button>
                                 ) : (
                                   <button
-                                    onClick={() => navigate(`/item-details/${encodeURIComponent(selectedOrder.code)}/${row.itemId}${row.comboStockItemId ? `?profile=${row.comboStockItemId}` : ''}`)}
+                                    onClick={() => { const params = new URLSearchParams(); if(row.comboStockItemId) params.set("profile",row.comboStockItemId); if(row.stockItemId) params.set("stock_item_id",row.stockItemId); if(row.unitNumber) params.set("unit",String(row.unitNumber)); navigate(`/item-details/${encodeURIComponent(selectedOrder.code)}/${row.itemId}?${params.toString()}`); }}
                                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white text-black font-semibold hover:bg-white/90 transition-colors text-xs shadow-sm"
                                   >
                                     <span className="material-symbols-outlined text-[14px]">visibility</span>
