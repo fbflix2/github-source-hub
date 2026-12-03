@@ -602,6 +602,11 @@ export default function Orders() {
                             const totalUnits = items.reduce((sum, i) => sum + i.quantity, 0);
                             let unitIndex = 0;
                             items.forEach(it => {
+                              if(it.quantity>1 && !it.unitStocks?.length){
+                                unitIndex+=it.quantity;
+                                rows.push({key:`legacy-${it.id}`,name:it.name,subtitle:`${it.quantity} unidades • entrega do pedido`,price:it.price,totalPrice:it.price*it.quantity,itemId:it.id,isBlocked:!!it.isBlocked,isReplaced:!!it.isReplaced,replacedAt:it.replacedAt||null,isBm,isPage,isProxy});
+                                return;
+                              }
                               for (let q = 0; q < it.quantity; q++) {
                                 unitIndex += 1;
                                 rows.push({
