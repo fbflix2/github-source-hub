@@ -20,6 +20,7 @@ const allMenuOptions = [
   { path: "/admin/reposicoes", label: "Reposições" },
   { path: "/admin/trocas", label: "Trocas" },
   { path: "/admin/gestao-bms", label: "Gestão de BMs" },
+  { path: "/admin/safe-bm", label: "Gestão de Itens > Safe BM" },
   { path: "/admin/produtos", label: "Produtos" },
   { path: "/admin/pedidos", label: "Pedidos" },
   { path: "/admin/pagamentos", label: "Pagamentos" },
