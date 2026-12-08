@@ -404,7 +404,7 @@ Deno.serve(async (req) => {
 
     const { data: existingPayment } = await supabase
       .from("payments")
-      .select("id, status, user_id, amount, order_id, metadata")
+      .select("id, status, user_id, amount, order_id, metadata, gateway, gateway_reference")
       .eq("id", paymentId)
       .maybeSingle();
 
@@ -412,6 +412,24 @@ Deno.serve(async (req) => {
       console.error("[openpix-webhook] Payment not found:", paymentId);
       return ok({ received: true, warning: "payment_not_found" });
     }
+
+    // Confirm payment at the gateway; never trust an unsigned event payload alone.
+    if (existingPayment.gateway !== "openpix") return new Response("invalid gateway",{status:409,headers:corsHeaders});
+    const meta = existingPayment.metadata || {};
+    let appId = Deno.env.get("OPENPIX_APP_ID") || "";
+    if (meta.gateway_owner === "reseller" && meta.reseller_id) {
+      const {data: reseller,error: resellerError}=await supabase.from("resellers").select("gateway_openpix_app_id").eq("id",meta.reseller_id).maybeSingle();
+      if(resellerError || !reseller?.gateway_openpix_app_id) return new Response("gateway unavailable",{status:503,headers:corsHeaders});
+      appId=reseller.gateway_openpix_app_id;
+    }
+    const chargeRef=existingPayment.gateway_reference || meta.openpix_charge_id || paymentId;
+    if(!appId) return new Response("gateway unavailable",{status:503,headers:corsHeaders});
+    const gatewayResponse=await fetch(`https://api.openpix.com.br/api/v1/charge/${encodeURIComponent(chargeRef)}`,{headers:{Authorization:appId}});
+    if(!gatewayResponse.ok) return new Response("payment verification unavailable",{status:503,headers:corsHeaders});
+    const gatewayData=await gatewayResponse.json();
+    const verifiedCharge=gatewayData.charge || gatewayData;
+    if(String(verifiedCharge.status).toUpperCase()!=="COMPLETED" || verifiedCharge.correlationID!==paymentId || Number(verifiedCharge.value)!==Math.round(Number(existingPayment.amount)*100)) return new Response("payment not verified",{status:409,headers:corsHeaders});
+    Object.assign(charge,verifiedCharge);
 
     if (existingPayment.status === "completed") {
       if (existingPayment.order_id) await fulfillOrder(supabase, existingPayment.order_id, existingPayment.user_id);
@@ -599,54 +617,8 @@ Deno.serve(async (req) => {
       });
       await fulfillOrder(supabase, orderId, userId);
 
-      // ========== SAFE BM RENEWALS AUTO-ACTIVATION (PIX) ==========
-      // Só ativa renovações explicitamente vinculadas a ESTE pedido e somente se
-      // o pedido for de fato uma "Renovação Safe BM" cujo valor cobre as renovações.
-      try {
-        const { data: renewOrderItems } = await supabase
-          .from("order_items")
-          .select("name, price, quantity")
-          .eq("order_id", orderId);
-        const isSafeBmRenewalOrder = (renewOrderItems || []).some((i: any) =>
-          /renova[cç][aã]o\s+safe\s*bm/i.test(i.name || "")
-        );
-
-        let renewals: any[] = [];
-        if (isSafeBmRenewalOrder) {
-          const { data: linked } = await supabase
-            .from("safe_bm_renewals")
-            .select("id, vault_id, amount, user_id")
-            .eq("order_id", orderId)
-            .eq("user_id", userId)
-            .neq("status", "verified");
-          const candidates = linked || [];
-          const renewalsTotal = candidates.reduce((s: number, r: any) => s + Number(r.amount || 0), 0);
-          const paidTotal = Number(amount || 0);
-          if (candidates.length > 0 && paidTotal + 0.01 >= renewalsTotal) {
-            renewals = candidates;
-          } else if (candidates.length > 0) {
-            console.warn(`[openpix-webhook] SafeBM: pago R$${paidTotal} < renovações R$${renewalsTotal}; não ativado automaticamente`);
-          }
-        }
-        if (renewals && renewals.length > 0) {
-          const nowIso = new Date().toISOString();
-          const nextIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-          await supabase
-            .from("safe_bm_renewals")
-            .update({ status: "verified", paid_at: nowIso, verified_at: nowIso, order_id: orderId, updated_at: nowIso })
-            .in("id", renewals.map((r: any) => r.id));
-          const vaultIds = Array.from(new Set(renewals.map((r: any) => r.vault_id).filter(Boolean)));
-          if (vaultIds.length > 0) {
-            await supabase
-              .from("safe_bm_vaults")
-              .update({ status: "active", billing_status: "paid", last_billing_at: nowIso, next_billing_at: nextIso, updated_at: nowIso })
-              .in("id", vaultIds);
-          }
-          console.log("[openpix-webhook] SafeBM renewals ativadas:", renewals.length);
-        }
-      } catch (e) {
-        console.error("[openpix-webhook] SafeBM renewal activation error:", e);
-      }
+      // SafeBM renewal records are transitioned by the server-side order trigger.
+      // Keep the paid renewal awaiting administrative verification of the new access.
 
       let resellerLabel = "";
       const resellerId = (orderData as any)?.reseller_id;
