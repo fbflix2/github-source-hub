@@ -46,6 +46,8 @@ interface SafeBmVault {
   bm_tracking_id: string | null;
   next_billing_at: string | null;
   last_billing_at: string | null;
+  auto_renew: boolean | null;
+  billing_status: string | null;
   bm_tracking?: {
 
     product_name: string;
@@ -292,6 +294,7 @@ export default function AdminSafeBM() {
   // ─── Derived data ───
   const activeVaults = vaults.filter(v => v.status === "active" && v.bm_link !== GENERIC_BM_LINK);
   const activeCount = activeVaults.length;
+  const heldVaults = vaults.filter(v => v.auto_renew === false && ["active", "suspended"].includes(v.status));
   const inactiveCount = vaults.filter(v => v.status === "inactive").length;
   const mrr = activeVaults.reduce((sum, v) => sum + (v.subscription_price || 39.90), 0);
   const newActivations7d = vaults.filter(v => isAfter(new Date(v.created_at), subDays(new Date(), 7))).length;
@@ -607,6 +610,41 @@ export default function AdminSafeBM() {
           </CardContent>
         </Card>
       </div>
+
+      {heldVaults.length > 0 && (
+        <Card className="border-border">
+          <CardContent className="p-5 space-y-3">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="size-5 text-amber-500" />
+              <h3 className="font-semibold text-foreground">Renovações automáticas pausadas ({heldVaults.length})</h3>
+            </div>
+            <p className="text-xs text-muted-foreground">Cofres ativos ou suspensos com renovação automática desabilitada. Confira os pagamentos e o vencimento antes de qualquer reativação. Esta lista é somente informativa.</p>
+            <details>
+              <summary className="cursor-pointer text-sm text-primary">Ver cofres e vencimentos</summary>
+              <div className="overflow-x-auto mt-3">
+                <Table>
+                  <TableHeader><TableRow>
+                    <TableHead>BM</TableHead><TableHead>Cliente</TableHead><TableHead>Vencimento</TableHead><TableHead>Última cobrança</TableHead><TableHead>Valor mensal</TableHead><TableHead>Situação</TableHead>
+                  </TableRow></TableHeader>
+                  <TableBody>
+                    {heldVaults.map(v => {
+                      const pending = renewals.some(r => r.vault_id === v.id && ["pending", "paid"].includes(r.status));
+                      return <TableRow key={v.id}>
+                        <TableCell className="font-medium">{v.bm_name}</TableCell>
+                        <TableCell>{v.client_name || "—"}</TableCell>
+                        <TableCell>{v.next_billing_at ? format(new Date(v.next_billing_at), "dd/MM/yyyy") : "Sem data"}</TableCell>
+                        <TableCell>{v.last_billing_at ? format(new Date(v.last_billing_at), "dd/MM/yyyy") : "Sem registro"}</TableCell>
+                        <TableCell>{Number(v.subscription_price).toLocaleString("pt-BR", {style: "currency", currency: "BRL"})}</TableCell>
+                        <TableCell>{Number(v.subscription_price) === 0 ? "Valor zerado" : pending ? "Renovação aberta" : v.status === "suspended" ? "Suspenso" : "Ativo, renovação pausada"}</TableCell>
+                      </TableRow>;
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            </details>
+          </CardContent>
+        </Card>
+      )}
 
       {/* ───── TABS ───── */}
       <div className="flex items-center gap-1 border-b border-border">
