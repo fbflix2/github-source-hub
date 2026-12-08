@@ -61,7 +61,7 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
  
      for (const vault of vaults) {
        const userId = vault.user_id;
-       const price = Number(vault.subscription_price || 9.99);
+       const price = Number(vault.subscription_price || 39.90);
        
        // Fetch user profile for balance and contact
        const { data: profile } = await admin.from("profiles").select("full_name, phone, balance").eq("user_id", userId).single();
