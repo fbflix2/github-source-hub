@@ -2858,7 +2858,10 @@ Deno.serve(async (req) => {
       if (isExistingWebshareRenewal) {
         nextRawData = {
           ...raw,
-          renewed_at: new Date().toISOString(),
+          renewed_at: startDate.toISOString(),
+          // Dedicated proxies receive the same two free exchanges as a new purchase.
+          // Keep paid exchange credits and lifetime exchange history intact.
+          ...(!isRotatingSub ? { exchange_quota_free: 2 } : {}),
         };
 
         assignedProxy = existingSub.type === "webshare_rotating"
@@ -2964,7 +2967,7 @@ Deno.serve(async (req) => {
           .eq("id", existingSub.id);
       } else {
         // Single proxy: update in-place
-        const { error: updateErr } = await supabaseAdmin
+        let renewalUpdate = supabaseAdmin
           .from("subscriptions")
           .update({
             type: nextType,
@@ -2980,7 +2983,14 @@ Deno.serve(async (req) => {
           })
           .eq("id", existingSub.id);
 
+        // A concurrent request must not reset quotas or debit the wallet twice
+        // for the same observed subscription period.
+        renewalUpdate = existingSub.end_date
+          ? renewalUpdate.eq("end_date", existingSub.end_date)
+          : renewalUpdate.is("end_date", null);
+        const { data: renewedRow, error: updateErr } = await renewalUpdate.select("id").maybeSingle();
         if (updateErr) throw new Error(`Erro ao atualizar assinatura: ${updateErr.message}`);
+        if (!renewedRow) throw new Error("A assinatura já foi atualizada. Recarregue antes de tentar novamente.");
       }
 
       // 7. Debit wallet
