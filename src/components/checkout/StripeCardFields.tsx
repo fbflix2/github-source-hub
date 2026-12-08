@@ -39,9 +39,11 @@ const InnerForm = forwardRef<StripeCardFieldsHandle, { paymentId: string }>(({ p
       }
 
       if (orderId) {
-        await supabase.functions.invoke("stripe-card-payment", {
-          body: { action: "attach_order", payment_id: paymentId, order_id: orderId },
+        const renewalIds = JSON.parse(sessionStorage.getItem("pending_safe_bm_renewals") || "[]");
+        const { data: attached, error: attachError } = await supabase.functions.invoke("stripe-card-payment", {
+          body: { action: "attach_order", payment_id: paymentId, order_id: orderId, safe_bm_renewal_ids: renewalIds },
         });
+        if (attachError || !attached?.success) return { ok: false, error: attached?.error || attachError?.message || "Não foi possível validar o pedido." };
       }
 
       // redirect: "if_required" mantém o cliente dentro do checkout da FBFLIX
