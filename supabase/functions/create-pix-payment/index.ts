@@ -44,7 +44,7 @@ Deno.serve(async (req) => {
     }
 
     const userId = userData.user.id;
-    const { amount, order_id, proxy_data, reseller_id } = await req.json();
+    const { amount, order_id, proxy_data, reseller_id, safe_bm_renewal_ids } = await req.json();
     const numericAmount = Number(amount);
 
     if (!numericAmount || numericAmount < 1) {
@@ -59,6 +59,11 @@ Deno.serve(async (req) => {
       Deno.env.get("SUPABASE_URL")!,
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
+
+    if (order_id) {
+      const {error: validationError}=await adminClient.rpc("safebm_prepare_external",{p_user:userId,p_order:order_id,p_amount:numericAmount,p_renewals:Array.isArray(safe_bm_renewal_ids)?safe_bm_renewal_ids:[]});
+      if(validationError) return new Response(JSON.stringify({error:validationError.message}),{status:409,headers:{...corsHeaders,"Content-Type":"application/json"}});
+    }
 
     // Blackproxy-only safety rule: never charge FBFLIX's OpenPix for a
     // customer order belonging to this reseller. Other resellers are unchanged.
