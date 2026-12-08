@@ -25,7 +25,7 @@ const faqs = [
   },
   {
     q: "Posso blindar quantas BMs eu quiser?",
-    a: "Sim! O valor de R$ 9,99 é unitário por BM ativa no sistema. Grandes agências costumam blindar toda a sua carteira de clientes.",
+    a: "Sim! O valor de R$ 39,90 é unitário por BM ativa no sistema. Grandes agências costumam blindar toda a sua carteira de clientes.",
   },
 ];
 
@@ -121,7 +121,7 @@ export default function SafeBMLanding() {
             </h1>
             <p className="text-xl text-gray-400 mb-10 max-w-lg mx-auto lg:mx-0">
               Proteção total por apenas{" "}
-              <span className="text-white font-bold">R$ 9,99/mês</span>.
+              <span className="text-white font-bold">R$ 39,90/mês</span>.
               Recupere o acesso ao seu faturamento em menos de 24h.
             </p>
             <div className="flex flex-col sm:flex-row gap-4 justify-center lg:justify-start">
@@ -271,7 +271,7 @@ export default function SafeBMLanding() {
               Plano Anual / Recorrente
             </div>
             <div className="mb-8">
-              <span className="text-6xl md:text-8xl font-black text-white">R$ 9,99</span>
+              <span className="text-6xl md:text-8xl font-black text-white">R$ 39,90</span>
               <span className="text-xl text-gray-500">/mês por BM</span>
             </div>
             <div className="space-y-4 mb-10 text-lg">
