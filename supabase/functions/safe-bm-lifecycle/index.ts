@@ -50,33 +50,43 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
 
      let body: any = {};
      try { body = await req.json(); } catch {}
-     const dryRun = !internal || body?.dry_run === true; // Scheduler remains in safe simulation until financial reconciliation is complete.
+     const dryRun = !internal || body?.dry_run !== false; // Explicit opt-in required even for internal callers; cron remains simulation-only.
+     const horizonDays = dryRun && Number.isInteger(body?.preview_days) ? Math.max(0, Math.min(30, body.preview_days)) : 0;
+     const cutoff = new Date(Date.now() + horizonDays * 86400000).toISOString();
  
       // 1. Fetch Safe BMs that are due for billing (active, suspended or pending that are due)
       const { data: vaults, error: vaultsErr } = await admin
         .from("safe_bm_vaults")
-        .select("id, user_id, bm_name, subscription_price, next_billing_at, grace_notifications, auto_renew, status")
-        .in("status", ["active", "suspended", "pending"])
+        .select("id, user_id, bm_name, bm_link, subscription_price, next_billing_at, grace_notifications, auto_renew, status")
+        .eq("status", "active")
         .eq("auto_renew", true)
         .neq("billing_status", "renewing")
-        .lte("next_billing_at", new Date().toISOString());
+        .lte("next_billing_at", cutoff);
  
      if (vaultsErr) throw vaultsErr;
-     if (!vaults?.length) return ok({ success: true, message: "Nenhum Safe BM para cobrar", processed: 0 });
+     if (!vaults?.length) return ok({ success: true, dry_run: dryRun, preview_days: horizonDays, message: "Nenhum Safe BM para cobrar", processed: 0, results: [] });
  
      const results = [];
      const waQueue: {phone:string;message:string;user_id:string;vault_id:string;due_at:string;stage:string;grace:Record<string,any>}[] = [];
  
      for (const vault of vaults) {
-       const { data: paidRenewal, error: renewalError } = await admin.from("safe_bm_renewals").select("id").eq("vault_id", vault.id).eq("status", "paid").limit(1);
+       const { data: paidRenewal, error: renewalError } = await admin.from("safe_bm_renewals").select("id,status").eq("vault_id", vault.id).in("status", ["pending","paid"]).limit(1);
        if (renewalError) throw renewalError;
        if (paidRenewal?.length) {
-         results.push({ id: vault.id, status: "awaiting_manual_verification" });
+         results.push({ id: vault.id, status: "manual_renewal_hold" });
          continue;
        }
        const userId = vault.user_id;
+       const {data:notice,error:noticeError}=await admin.from("safebm_price_notice_20261208").select("user_id").eq("user_id",userId).is("acknowledged_at",null).maybeSingle();
+       if(noticeError) throw noticeError;
+       if(notice) {results.push({id:vault.id,status:"price_notice_pending"});continue;}
+       if(!vault.bm_link || vault.bm_link === "https://business.facebook.com") {results.push({id:vault.id,status:"configuration_pending"});continue;}
+       const {data:cycle,error:cycleError}=await admin.from("safebm_card_cycles").select("state").eq("vault_id",vault.id).eq("due_at",vault.next_billing_at).maybeSingle();
+       if(cycleError) throw cycleError;
+       if(cycle) {results.push({id:vault.id,status:"card_review"});continue;}
+       if(new Date(vault.next_billing_at).getTime()>Date.now()) {results.push({id:vault.id,status:"future_due",due_at:vault.next_billing_at});continue;}
        const price = Number(vault.subscription_price);
-       if (!Number.isFinite(price) || price <= 0) { results.push({id:vault.id,status:"invalid_price"}); continue; }
+       if (!Number.isFinite(price) || price !== 39.90) { results.push({id:vault.id,status:"invalid_price"}); continue; }
        
        // Fetch user profile for balance and contact
        const { data: profile } = await admin.from("profiles").select("full_name, phone, balance").eq("user_id", userId).single();
@@ -172,7 +182,7 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
        else results.push({id:wa.vault_id,status:"notification_sent",stage:wa.stage});
      }
  
-     return ok({ success: true, processed: vaults.length, results });
+     return ok({ success: true, dry_run: dryRun, preview_days: horizonDays, processed: vaults.length, results });
    } catch (error: any) {
      console.error("[safe-bm-lifecycle] Error:", error);
      return new Response(JSON.stringify({ error: error.message }), { status: 500, headers: corsHeaders });
