@@ -72,7 +72,8 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
          continue;
        }
        const userId = vault.user_id;
-       const price = Number(vault.subscription_price || 39.90);
+       const price = Number(vault.subscription_price);
+       if (!Number.isFinite(price) || price <= 0) { results.push({id:vault.id,status:"invalid_price"}); continue; }
        
        // Fetch user profile for balance and contact
        const { data: profile } = await admin.from("profiles").select("full_name, phone, balance").eq("user_id", userId).single();
@@ -89,116 +90,26 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
            results.push({id:vault.id,status:"would_pay",amount:price});
          }
        } else {
-        // INSUFFICIENT FUNDS - try to consume an unused (paid but never activated) vault first
-        const { data: unusedVaults } = await admin
-          .from("safe_bm_vaults")
-          .select("id, bm_name, bm_link, next_billing_at, last_billing_at")
-          .eq("user_id", userId)
-          .eq("status", "active")
-          .eq("billing_status", "paid")
-          .neq("id", vault.id)
-          .gt("next_billing_at", new Date().toISOString());
-
-        const isUnprotected = (link?: string | null) => {
-          const l = (link || "").trim().toLowerCase();
-          if (!l) return true;
-          return !l.includes("/invitation/");
-        };
-
-        const donor = (unusedVaults || []).find((v: any) => isUnprotected(v.bm_link));
-
-        if (donor) {
-          if (!dryRun) {
-            // Consume 1 month from donor
-            const donorNext = new Date(donor.next_billing_at);
-            donorNext.setMonth(donorNext.getMonth() - 1);
-            const donorUpdate: any = { next_billing_at: donorNext.toISOString(), updated_at: new Date().toISOString() };
-            // If donor has now exhausted its prepaid period, cancel it
-            if (donorNext.getTime() <= Date.now()) {
-              donorUpdate.status = "cancelled";
-              donorUpdate.billing_status = "cancelled";
-            }
-            await admin.from("safe_bm_vaults").update(donorUpdate).eq("id", donor.id);
-
-            // Renew the current vault using donor's prepaid month (no charge)
-            const nextBilling = new Date(vault.next_billing_at);
-            nextBilling.setMonth(nextBilling.getMonth() + 1);
-            await admin.from("safe_bm_vaults").update({
-              last_billing_at: new Date().toISOString(),
-              next_billing_at: nextBilling.toISOString(),
-              billing_status: "paid",
-              status: "active",
-              grace_notifications: {},
-            }).eq("id", vault.id);
-
-            // Ledger entry (zero-value, informational)
-            await admin.from("wallet_transactions").insert({
-              user_id: userId,
-              type: "adjustment",
-              title: `Renovação Safe BM (${vault.bm_name}) coberta por assinatura não utilizada de ${donor.bm_name}`,
-              amount: 0,
-              balance_after: currentBalance,
-              reference_id: vault.id,
-            });
-
-            // Notify client
-            const phone = profile.phone;
-            const nome = profile.full_name || "Cliente";
-            if (phone) {
-              waQueue.push({
-                phone: normalizePhone(phone),
-                message: `Olá ${nome} ✅\n\nA renovação do seu *Safe BM (${vault.bm_name})* foi coberta automaticamente usando 1 mês da sua assinatura *${donor.bm_name}*, que ainda não foi ativada (você não enviou o convite).\n\n👉 Envie o convite do BM *${donor.bm_name}* para ativar a proteção ou solicite cancelamento para evitar perda de saldo.\n\nfbflix.com.br/safe-bm`,
-                user_id: userId,
-              });
-            }
-          }
-          results.push({ id: vault.id, status: "covered_by_unused", donor_id: donor.id });
-          continue;
-        }
-
-        // Sem saldo e sem doador -> tenta cobrança automática no cartão salvo (Stripe)
+        // Never consume a separate prepaid subscription automatically.
         if (!dryRun) {
-          const card = await chargeSavedCard(admin, {
-            userId,
-            amount: price,
-            description: `Renovação Safe BM: ${vault.bm_name}`,
-            kind: "safe_bm_renewal",
-            referenceId: vault.id,
-          });
-
-          if (card.ok) {
-            const nextBilling = new Date(vault.next_billing_at);
-            nextBilling.setMonth(nextBilling.getMonth() + 1);
-            await admin.from("safe_bm_vaults").update({
-              last_billing_at: new Date().toISOString(),
-              next_billing_at: nextBilling.toISOString(),
-              billing_status: "paid",
-              status: "active",
-              grace_notifications: {},
-            }).eq("id", vault.id);
-
-            await admin.from("wallet_transactions").insert({
-              user_id: userId,
-              type: "adjustment",
-              title: `Renovação Safe BM (${vault.bm_name}) cobrada no cartão`,
-              amount: 0,
-              balance_after: currentBalance,
-              reference_id: vault.id,
-            });
-
-            if (profile.phone) {
-              waQueue.push({
-                phone: normalizePhone(profile.phone),
-                message: `Olá ${profile.full_name || "Cliente"} ✅\n\nA renovação do seu *Safe BM (${vault.bm_name})* foi cobrada automaticamente no seu cartão cadastrado.\n\nValor: R$ ${price.toFixed(2)}\nPróxima cobrança: ${nextBilling.toLocaleDateString("pt-BR")}\n\nfbflix.com.br/safe-bm`,
-                user_id: userId,
-              });
+          const {data:claimed,error:claimError}=await admin.rpc("safebm_claim_card",{p_vault:vault.id,p_due:vault.next_billing_at});
+          if(claimError) throw claimError;
+          if(claimed) {
+            const card=await chargeSavedCard(admin,{userId,amount:price,description:`Renovação Safe BM: ${vault.bm_name}`,kind:"safe_bm_renewal",referenceId:vault.id,idempotencyKey:`safebm-${vault.id}-${new Date(vault.next_billing_at).getTime()}`});
+            if(card.ok && card.paymentIntentId) {
+              const {data:finished,error:finishError}=await admin.rpc("safebm_finish_card",{p_vault:vault.id,p_due:vault.next_billing_at,p_intent:card.paymentIntentId});
+              if(finishError || !finished) throw new Error("Card payment requires reconciliation");
+              results.push({id:vault.id,status:"paid_card",amount:price});
+              continue;
             }
-
-            results.push({ id: vault.id, status: "paid_card", amount: price });
+            const {error:reviewError}=await admin.from("safebm_card_cycles").update({state:"review"}).eq("vault_id",vault.id).eq("due_at",vault.next_billing_at).eq("state","reserved");
+            if(reviewError) throw reviewError;
+            results.push({id:vault.id,status:"card_review"});
             continue;
           }
-
-          console.log(`[safe-bm-lifecycle] cartão indisponível para ${userId}: ${card.reason} ${card.error || ""}`);
+          const {data:hold,error:holdError}=await admin.from("safebm_card_cycles").select("state").eq("vault_id",vault.id).eq("due_at",vault.next_billing_at).maybeSingle();
+          if(holdError) throw holdError;
+          if(hold) { results.push({id:vault.id,status:"card_review"}); continue; }
         }
 
         // No donor available -> GRACE PERIOD LOGIC
