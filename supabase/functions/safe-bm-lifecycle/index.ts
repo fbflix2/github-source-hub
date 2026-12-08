@@ -81,37 +81,13 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
        const currentBalance = Number(profile.balance || 0);
  
        if (currentBalance >= price) {
-         // SUCCESSFUL BILLING
          if (!dryRun) {
-           const newBalance = currentBalance - price;
-           
-           // 1. Deduct balance
-           await admin.from("profiles").update({ balance: newBalance }).eq("user_id", userId);
-           
-           // 2. Record transaction
-           await admin.from("wallet_transactions").insert({
-             user_id: userId,
-             type: "purchase",
-             title: `Renovação Safe BM: ${vault.bm_name}`,
-             amount: -price,
-             balance_after: newBalance,
-             reference_id: vault.id
-           });
- 
-           // 3. Update vault billing dates
-           const nextBilling = new Date(vault.next_billing_at);
-           nextBilling.setMonth(nextBilling.getMonth() + 1);
-           
-            await admin.from("safe_bm_vaults").update({
-              last_billing_at: new Date().toISOString(),
-              next_billing_at: nextBilling.toISOString(),
-              billing_status: 'paid',
-              status: 'active', // Ensure it becomes active if it was suspended
-              grace_notifications: {} // Reset grace notifications
-            }).eq("id", vault.id);
+           const {data: outcome,error: debitError}=await admin.rpc("safebm_debit_once",{p_vault:vault.id,p_due:vault.next_billing_at});
+           if(debitError) throw debitError;
+           results.push({id:vault.id,status:outcome,amount:outcome==="paid"?price:0});
+         } else {
+           results.push({id:vault.id,status:"would_pay",amount:price});
          }
- 
-         results.push({ id: vault.id, status: "paid", amount: price });
        } else {
         // INSUFFICIENT FUNDS - try to consume an unused (paid but never activated) vault first
         const { data: unusedVaults } = await admin
