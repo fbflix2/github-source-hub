@@ -22,7 +22,7 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
    const brtNow = getBRTDate();
    const todayStr = brtNow.toISOString().slice(0, 10);
    const today = new Date(todayStr + "T00:00:00Z");
-   const end = new Date(endDate.slice(0, 10) + "T00:00:00Z");
+   const end = new Date(new Date(new Date(endDate).getTime() - 3 * 60 * 60 * 1000).toISOString().slice(0, 10) + "T00:00:00Z");
    return Math.floor((today.getTime() - end.getTime()) / (1000 * 60 * 60 * 24));
  }
  
@@ -65,7 +65,7 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
      if (!vaults?.length) return ok({ success: true, message: "Nenhum Safe BM para cobrar", processed: 0 });
  
      const results = [];
-     const waQueue = [];
+     const waQueue: {phone:string;message:string;user_id:string;vault_id:string;due_at:string;stage:string;grace:Record<string,any>}[] = [];
  
      for (const vault of vaults) {
        const { data: paidRenewal, error: renewalError } = await admin.from("safe_bm_renewals").select("id").eq("vault_id", vault.id).eq("status", "paid").limit(1);
@@ -120,9 +120,9 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
          const grace = (vault.grace_notifications || {}) as Record<string, any>;
          let stage = "";
  
-         if (diff === 0 && !grace["d0"]) stage = "d0";
-         else if (diff === 3 && !grace["d3"]) stage = "d3";
-         else if (diff >= 5 && !grace["d5_cancelled"]) stage = "d5_cancelled";
+         if (diff >= 5 && !grace["d5_cancelled"]) stage = "d5_cancelled";
+         else if (diff >= 3 && diff < 5 && !grace["d3"]) stage = "d3";
+         else if (diff >= 0 && diff < 3 && !grace["d0"]) stage = "d0";
  
          if (stage) {
            let msg = "";
@@ -135,7 +135,9 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
              msg = `Olá ${nome} 🚨\n\n*URGENTE: Safe BM expirado*\n\nSeu *Safe BM (${vault.bm_name})* está com a renovação pendente há 3 dias. Se o saldo não for regularizado em 48h, a proteção será desativada.\n\nRecarregue agora: fbflix.com.br/wallet`;
            } else if (stage === "d5_cancelled") {
              if (!dryRun) {
-               await admin.from("safe_bm_vaults").update({ status: 'suspended', billing_status: 'overdue' }).eq("id", vault.id);
+               const {data:suspended,error:suspendError} = await admin.from("safe_bm_vaults").update({status:"suspended",billing_status:"overdue"}).eq("id",vault.id).eq("next_billing_at",vault.next_billing_at).eq("auto_renew",true).neq("billing_status","renewing").select("id");
+               if(suspendError) throw suspendError;
+               if(!suspended?.length) continue;
              }
              msg = `❌ *Safe BM Desativado — ${nome}*\n\nSua proteção *Safe BM (${vault.bm_name})* foi desativada por falta de pagamento.\n\nPara reativar, adicione saldo e entre em contato com o suporte.`;
            }
@@ -144,14 +146,11 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
              waQueue.push({
                phone: normalizePhone(phone),
                message: msg,
-               user_id: userId
+               user_id: userId, vault_id: vault.id, due_at: vault.next_billing_at, stage, grace
              });
            }
  
-           if (!dryRun) {
-             const updatedGrace = { ...grace, [stage]: new Date().toISOString() };
-             await admin.from("safe_bm_vaults").update({ grace_notifications: updatedGrace }).eq("id", vault.id);
-           }
+
            results.push({ id: vault.id, status: "grace", stage });
          } else {
            results.push({ id: vault.id, status: "pending_funds", diff });
@@ -161,9 +160,16 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
  
      // Send WhatsApp notifications
      for (const wa of waQueue) {
-       await admin.functions.invoke("wapi-send", {
-         body: { action: "send-text", phone: wa.phone, message: wa.message, user_id: wa.user_id }
+       const {data:sent,error:sendError}=await admin.functions.invoke("wapi-send", {
+         body: {action:"send-text",phone:wa.phone,message:wa.message,user_id:wa.user_id,event_key:`safebm_${wa.stage}`,metadata:{vault_id:wa.vault_id,due_at:wa.due_at}}
        });
+       if(sendError || sent?.success !== true) {
+         results.push({id:wa.vault_id,status:sent?.skipped?"notification_skipped":"notification_failed",stage:wa.stage});
+         continue;
+       }
+       const {error:markError}=await admin.from("safe_bm_vaults").update({grace_notifications:{...wa.grace,[wa.stage]:new Date().toISOString()}}).eq("id",wa.vault_id).eq("next_billing_at",wa.due_at).neq("billing_status","renewing");
+       if(markError) results.push({id:wa.vault_id,status:"notification_record_failed",stage:wa.stage});
+       else results.push({id:wa.vault_id,status:"notification_sent",stage:wa.stage});
      }
  
      return ok({ success: true, processed: vaults.length, results });
