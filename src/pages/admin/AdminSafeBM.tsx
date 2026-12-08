@@ -242,7 +242,7 @@ export default function AdminSafeBM() {
           bm_name: request.product_name,
           bm_link: request.bm_link || GENERIC_BM_LINK,
           status: "active",
-          subscription_price: request.sale_price || 9.99,
+          subscription_price: request.sale_price || 39.90,
           bm_tracking_id: request.id,
         });
       if (vaultError) throw vaultError;
@@ -290,7 +290,7 @@ export default function AdminSafeBM() {
   const activeVaults = vaults.filter(v => v.status === "active" && v.bm_link !== GENERIC_BM_LINK);
   const activeCount = activeVaults.length;
   const inactiveCount = vaults.filter(v => v.status === "inactive").length;
-  const mrr = activeVaults.reduce((sum, v) => sum + (v.subscription_price || 9.99), 0);
+  const mrr = activeVaults.reduce((sum, v) => sum + (v.subscription_price || 39.90), 0);
   const newActivations7d = vaults.filter(v => isAfter(new Date(v.created_at), subDays(new Date(), 7))).length;
   const uniqueClients = new Set(activeVaults.map(v => v.user_id)).size;
   const ltvPerClient = uniqueClients > 0 ? mrr / uniqueClients : 0;
@@ -540,7 +540,7 @@ export default function AdminSafeBM() {
                 </Badge>
               )}
             </div>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium mb-1">MRR (Assinaturas R$ 9,99)</p>
+            <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-medium mb-1">MRR projetado (R$ 39,90/BM)</p>
             <p className="text-2xl font-bold text-foreground">R$ {mrr.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</p>
             <div className="mt-3 h-1 rounded-full bg-primary/20">
               <div className="h-1 rounded-full bg-primary" style={{ width: `${Math.min(100, (mrr / 15000) * 100)}%` }} />
