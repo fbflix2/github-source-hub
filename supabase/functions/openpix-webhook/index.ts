@@ -430,6 +430,11 @@ Deno.serve(async (req) => {
     const verifiedCharge=gatewayData.charge || gatewayData;
     if(String(verifiedCharge.status).toUpperCase()!=="COMPLETED" || verifiedCharge.correlationID!==paymentId || Number(verifiedCharge.value)!==Math.round(Number(existingPayment.amount)*100)) return new Response("payment not verified",{status:409,headers:corsHeaders});
     Object.assign(charge,verifiedCharge);
+    const {data:safeResult,error:safeError}=await supabase.rpc("safebm_complete_external",{p_payment:paymentId,p_gateway:"openpix",p_amount:Number(verifiedCharge.value)/100,p_reference:verifiedCharge.identifier || chargeRef});
+    if(safeError) return new Response("SafeBM reconciliation required",{status:503,headers:corsHeaders});
+    if(safeResult==="completed") return ok({received:true,safe_bm:true});
+    if(safeResult==="review") return new Response("SafeBM reconciliation required",{status:409,headers:corsHeaders});
+
 
     if (existingPayment.status === "completed") {
       if (existingPayment.order_id) await fulfillOrder(supabase, existingPayment.order_id, existingPayment.user_id);
