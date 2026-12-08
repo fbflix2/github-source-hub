@@ -55,6 +55,7 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
         .select("id, user_id, bm_name, subscription_price, next_billing_at, grace_notifications, auto_renew, status")
         .in("status", ["active", "suspended", "pending"])
         .eq("auto_renew", true)
+        .neq("billing_status", "renewing")
         .lte("next_billing_at", new Date().toISOString());
  
      if (vaultsErr) throw vaultsErr;
@@ -64,6 +65,12 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
      const waQueue = [];
  
      for (const vault of vaults) {
+       const { data: paidRenewal, error: renewalError } = await admin.from("safe_bm_renewals").select("id").eq("vault_id", vault.id).eq("status", "paid").limit(1);
+       if (renewalError) throw renewalError;
+       if (paidRenewal?.length) {
+         results.push({ id: vault.id, status: "awaiting_manual_verification" });
+         continue;
+       }
        const userId = vault.user_id;
        const price = Number(vault.subscription_price || 39.90);
        
