@@ -39,6 +39,10 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
    try {
      const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
      const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+     if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: corsHeaders });
+     if (!SUPABASE_SERVICE_ROLE_KEY || req.headers.get("authorization") !== `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`) {
+       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+     }
      const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
  
      let body: any = {};
