@@ -148,6 +148,8 @@ export default function AdminSafeBM() {
   const [activeTab, setActiveTab] = useState<TabType>("monitoramento");
   const [pendingSearch, setPendingSearch] = useState("");
   const [renewals, setRenewals] = useState<any[]>([]);
+  const [reviewEvidence, setReviewEvidence] = useState<Record<string, any>>({});
+  const [reviewEvidenceError, setReviewEvidenceError] = useState(false);
   const [renewalLinkInputs, setRenewalLinkInputs] = useState<Record<string, string>>({});
   const [settingRenewalId, setSettingRenewalId] = useState<string | null>(null);
 
@@ -178,6 +180,9 @@ export default function AdminSafeBM() {
       .order("created_at", { ascending: false });
     if (error) toast.error("Erro ao carregar cofre: " + error.message);
     else setVaults((data as any[]) || []);
+    const { data: evidence, error: evidenceError } = await (supabase as any).rpc("safebm_admin_reconciliation");
+    setReviewEvidenceError(!!evidenceError);
+    setReviewEvidence(evidenceError ? {} : Object.fromEntries((evidence || []).map((e: any) => [e.vault_id, e])));
     setLoading(false);
   };
 
@@ -619,16 +624,18 @@ export default function AdminSafeBM() {
               <h3 className="font-semibold text-foreground">Renovações automáticas pausadas ({heldVaults.length})</h3>
             </div>
             <p className="text-xs text-muted-foreground">Cofres ativos ou suspensos com renovação automática desabilitada. Confira os pagamentos e o vencimento antes de qualquer reativação. Esta lista é somente informativa.</p>
+            {reviewEvidenceError && <p className="text-xs text-amber-500">Não foi possível consultar a evidência financeira. Não reative cobranças sem conferência.</p>}
             <details>
-              <summary className="cursor-pointer text-sm text-primary">Ver cofres e vencimentos</summary>
+              <summary className="cursor-pointer text-sm text-primary">Ver cofres, vencimentos e conciliação</summary>
               <div className="overflow-x-auto mt-3">
                 <Table>
                   <TableHeader><TableRow>
-                    <TableHead>BM</TableHead><TableHead>Cliente</TableHead><TableHead>Vencimento</TableHead><TableHead>Última cobrança</TableHead><TableHead>Valor mensal</TableHead><TableHead>Situação</TableHead>
+                    <TableHead>BM</TableHead><TableHead>Cliente</TableHead><TableHead>Vencimento</TableHead><TableHead>Última cobrança</TableHead><TableHead>Valor mensal</TableHead><TableHead>Situação</TableHead><TableHead>Evidência financeira</TableHead><TableHead>Comunicado</TableHead>
                   </TableRow></TableHeader>
                   <TableBody>
                     {heldVaults.map(v => {
                       const pending = renewals.some(r => r.vault_id === v.id && ["pending", "paid"].includes(r.status));
+                      const evidence = reviewEvidence[v.id];
                       return <TableRow key={v.id}>
                         <TableCell className="font-medium">{v.bm_name}</TableCell>
                         <TableCell>{v.client_name || "—"}</TableCell>
@@ -636,6 +643,8 @@ export default function AdminSafeBM() {
                         <TableCell>{v.last_billing_at ? format(new Date(v.last_billing_at), "dd/MM/yyyy") : "Sem registro"}</TableCell>
                         <TableCell>{Number(v.subscription_price).toLocaleString("pt-BR", {style: "currency", currency: "BRL"})}</TableCell>
                         <TableCell>{Number(v.subscription_price) === 0 ? "Valor zerado" : pending ? "Renovação aberta" : v.status === "suspended" ? "Suspenso" : "Ativo, renovação pausada"}</TableCell>
+                        <TableCell>{evidence ? <div className="space-y-1 text-xs"><span className="font-medium">{({zero_price:"Valor zerado",open_renewal:"Renovação aberta",financial_history:"Histórico localizado",no_linked_history:"Sem histórico vinculado"} as Record<string,string>)[evidence.category] || "Revisar"}</span><p className="text-muted-foreground">{evidence.verified_renewals} renovações verificadas · {evidence.linked_wallet_entries} débitos vinculados · {evidence.linked_completed_payments} pagamentos concluídos vinculados</p></div> : "Não conciliado"}</TableCell>
+                        <TableCell>{evidence ? evidence.notice_confirmed ? "Confirmado" : "Aguardando ciência" : "—"}</TableCell>
                       </TableRow>;
                     })}
                   </TableBody>
