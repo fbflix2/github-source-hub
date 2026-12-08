@@ -10,14 +10,29 @@ export function SafeBMPriceNotice() {
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     let cancelled = false;
+    let generation = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     async function load() {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user || cancelled) return;
+      const request = ++generation;
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (cancelled || request !== generation) return;
+      if (!user || authError) { setUid(null); return; }
       const { data, error } = await (supabase as any).from("safebm_price_notice_20261208").select("user_id").eq("user_id", user.id).is("acknowledged_at", null).maybeSingle();
-      if (!cancelled && !error && data) setUid(user.id);
+      if (cancelled || request !== generation) return;
+      if (error) { console.warn("[SafeBMPriceNotice] Falha ao consultar comunicado", error.code); return; }
+      setUid(data ? user.id : null);
     }
+    const refresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { void load(); }, 0);
+    };
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(event => {
+      if (event === "SIGNED_OUT") { generation++; setUid(null); }
+      else if (event === "SIGNED_IN") refresh();
+    });
+    window.addEventListener("focus", refresh);
     void load();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; generation++; if (timer) clearTimeout(timer); subscription.unsubscribe(); window.removeEventListener("focus", refresh); };
   }, []);
   async function acknowledge() {
     if (!uid || saving) return;
@@ -25,7 +40,9 @@ export function SafeBMPriceNotice() {
     try {
       const { error } = await (supabase as any).from("safebm_price_notice_20261208").update({ acknowledged_at: new Date().toISOString() }).eq("user_id", uid).is("acknowledged_at", null);
       if (error) throw error;
-      setUid(null);
+      const { data: confirmed, error: confirmError } = await (supabase as any).from("safebm_price_notice_20261208").select("acknowledged_at").eq("user_id", uid).maybeSingle();
+      if (confirmError || !confirmed?.acknowledged_at) throw new Error("Confirmação não persistida");
+      setUid(current => current === uid ? null : current);
     } catch {
       toast.error("Não foi possível registrar a confirmação. Tente novamente.");
     } finally {
@@ -33,7 +50,7 @@ export function SafeBMPriceNotice() {
     }
   }
   return <Dialog open={!!uid}>
-    <DialogContent className="max-w-md" onEscapeKeyDown={e => e.preventDefault()} onPointerDownOutside={e => e.preventDefault()} onInteractOutside={e => e.preventDefault()} >
+    <DialogContent className="max-w-md [&>button:last-child]:hidden" onEscapeKeyDown={e => e.preventDefault()} onPointerDownOutside={e => e.preventDefault()} onInteractOutside={e => e.preventDefault()} >
       <DialogHeader>
         <div className="mb-2 flex items-center justify-center"><ShieldCheck className="h-10 w-10 text-primary" /></div>
         <DialogTitle>SafeBM — encerramento do período beta</DialogTitle>
