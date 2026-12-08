@@ -1,0 +1,3 @@
+DROP POLICY IF EXISTS "Users can insert their own renewals" ON public.safe_bm_renewals;
+CREATE POLICY "Users can insert their own renewals" ON public.safe_bm_renewals FOR INSERT TO authenticated WITH CHECK (auth.uid()=user_id AND status='pending' AND amount=39.90 AND paid_at IS NULL AND verified_at IS NULL AND order_id IS NULL AND admin_notes IS NULL AND EXISTS (SELECT 1 FROM public.safe_bm_vaults v WHERE v.id=vault_id AND v.user_id=auth.uid() AND v.subscription_price=39.90));
+DROP POLICY IF EXISTS "Users can insert own vaults" ON public.safe_bm_vaults;
