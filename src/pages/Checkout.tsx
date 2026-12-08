@@ -836,26 +836,8 @@ export default function Checkout() {
           } catch { /* noop */ }
         }
 
-        // Link pending Safe BM renewals to this order — ONLY when this checkout
-        // is itself a Safe BM renewal. Never attach renewal ids to unrelated orders.
-        const pendingRenewalsStr = sessionStorage.getItem("pending_safe_bm_renewals");
-        if (pendingRenewalsStr && product.id === "safe-bm-renewal") {
-          try {
-            const renewalIds = JSON.parse(pendingRenewalsStr);
-            if (Array.isArray(renewalIds) && renewalIds.length > 0) {
-              await supabase
-                .from("safe_bm_renewals")
-                .update({ order_id: order.id })
-                .in("id", renewalIds);
-              console.log("Linked Safe BM renewals to order:", order.id);
-            }
-          } catch (e) {
-            console.error("Error linking Safe BM renewals:", e);
-          }
-        } else if (pendingRenewalsStr) {
-          // Checkout de outro produto: descarta ids de renovação abandonados
-          sessionStorage.removeItem("pending_safe_bm_renewals");
-        }
+        // SafeBM renewal linking is performed by the validated payment endpoint.
+        if (product.id !== "safe-bm-renewal") sessionStorage.removeItem("pending_safe_bm_renewals");
 
         // Insert order items - use null for product_id if not a valid UUID
         const isValidUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(product.id);
@@ -1832,6 +1814,7 @@ export default function Checkout() {
         const proxyDataForPix = getProxyPurchaseData();
         const isProxyBRPix = product?.icon_type === 'proxy' && !!product?.external_id;
         const pixBody: any = { amount: chargeTotal, order_id: orderId };
+        if (product.id === "safe-bm-renewal") pixBody.safe_bm_renewal_ids = JSON.parse(sessionStorage.getItem("pending_safe_bm_renewals") || "[]");
         if (activeResellerId) pixBody.reseller_id = activeResellerId;
         if (proxyDataForPix?.product_variant_id || isProxyBRPix) {
           let pixVariantId = proxyDataForPix?.product_variant_id;
