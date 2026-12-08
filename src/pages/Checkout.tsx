@@ -1275,6 +1275,26 @@ export default function Checkout() {
         return;
       }
 
+      // SafeBM wallet checkout: do not use browser-side balance or fulfillment writes.
+      const isSafeBMCheckout = product.id === "safe-bm-renewal" || product.id === "e5118c63-ed52-4f4e-8983-f44c1ba0d17b";
+      if (isSafeBMCheckout && paymentMethod === "saldo" && !isResellerCheckout) {
+        if (extraCartItems.length || selectedBumps.length || couponApplied) {
+          toast.error("Finalize o SafeBM separadamente, sem cupons ou produtos adicionais.");
+          return;
+        }
+        const renewalIds = product.id === "safe-bm-renewal" ? JSON.parse(sessionStorage.getItem("pending_safe_bm_renewals") || "[]") : [];
+        if (product.id === "safe-bm-renewal" && (!Array.isArray(renewalIds) || !renewalIds.length)) {
+          toast.error("Selecione as BMs novamente antes de renovar.");
+          return;
+        }
+        const {data:result,error:checkoutError}=await (supabase as any).rpc("safebm_checkout_wallet",{p_order:draftOrderId,p_renewals:renewalIds});
+        if (checkoutError || !result?.success) throw new Error(checkoutError?.message || "Não foi possível concluir o pagamento.");
+        sessionStorage.removeItem("pending_safe_bm_renewals");
+        toast.success(product.id === "safe-bm-renewal" ? "Renovação paga. Aguarde a validação do novo acesso." : "SafeBM contratado com sucesso!");
+        navigate("/orders");
+        return;
+      }
+
       // RESELLER GUARD: block sale if reseller has insufficient recharge balance
       // to cover the FBFlix cost of the items being purchased.
       if (isResellerCheckout && activeResellerId && product) {
