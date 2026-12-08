@@ -12,12 +12,13 @@ function form(params: Record<string, string | number | undefined | null>): strin
   return sp.toString();
 }
 
-async function stripeFetch(secret: string, path: string, body?: string) {
+async function stripeFetch(secret: string, path: string, body?: string, idempotencyKey?: string) {
   const res = await fetch(`${STRIPE_API}${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers: {
       Authorization: `Bearer ${secret}`,
       "Content-Type": "application/x-www-form-urlencoded",
+      ...(idempotencyKey ? {"Idempotency-Key": idempotencyKey} : {}),
     },
     body,
   });
@@ -45,6 +46,7 @@ export async function chargeSavedCard(
     description: string;
     kind: "safe_bm_renewal" | "scale_pro_renewal";
     referenceId?: string;
+    idempotencyKey?: string;
   },
 ): Promise<OffSessionResult> {
   const secret = (Deno.env.get("STRIPE_SECRET_KEY") || "").trim();
@@ -59,6 +61,7 @@ export async function chargeSavedCard(
     .eq("user_id", opts.userId)
     .maybeSingle();
 
+  if (opts.kind === "safe_bm_renewal" && profile?.card_payment_enabled !== true) return {ok:false,reason:"no_card",error:"Cobrança automática no cartão não habilitada"};
   const customerId = profile?.stripe_customer_id as string | null;
   if (!customerId) return { ok: false, reason: "no_customer", error: "Cliente sem cartão salvo" };
 
@@ -104,6 +107,7 @@ export async function chargeSavedCard(
       "metadata[kind]": opts.kind,
       "metadata[reference_id]": opts.referenceId || "",
     }),
+    opts.idempotencyKey,
   );
 
   const status = intent.data?.status;
