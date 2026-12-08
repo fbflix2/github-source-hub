@@ -1912,6 +1912,12 @@ export default function Checkout() {
           : { status: "refused", status_detail: stripeResult.error };
 
         if (cardResult.status === "approved") {
+          if (isSafeBMCheckout) {
+            sessionStorage.removeItem("pending_safe_bm_renewals");
+            toast.success("Pagamento encaminhado. A confirmação do SafeBM será feita pelo servidor.");
+            navigate("/orders");
+            return;
+          }
           // Payment approved — handle fulfillment
           const isProxyPurchase = !!sessionStorage.getItem("proxy_purchase");
           const isProxyFbflixProduct = product?.icon_type === 'proxy' && !product?.external_id;
