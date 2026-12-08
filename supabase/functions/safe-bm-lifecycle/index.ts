@@ -40,14 +40,17 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
      const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
      const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
      if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: corsHeaders });
-     if (!SUPABASE_SERVICE_ROLE_KEY || req.headers.get("authorization") !== `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`) {
-       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } });
-     }
      const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
- 
+     const internal = !!SUPABASE_SERVICE_ROLE_KEY && req.headers.get("authorization") === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`;
+     if (!internal) {
+       const token = req.headers.get("x-safebm-cron");
+       const checked = token && token.length >= 64 ? await admin.rpc("safebm_validate_cron",{p_token:token}) : null;
+       if (!checked || checked.error || checked.data !== true) return new Response(JSON.stringify({error:"Unauthorized"}),{status:401,headers:{...corsHeaders,"Content-Type":"application/json"}});
+     }
+
      let body: any = {};
      try { body = await req.json(); } catch {}
-     const dryRun = body?.dry_run === true;
+     const dryRun = !internal || body?.dry_run === true; // Scheduler remains in safe simulation until financial reconciliation is complete.
  
       // 1. Fetch Safe BMs that are due for billing (active, suspended or pending that are due)
       const { data: vaults, error: vaultsErr } = await admin
