@@ -6,6 +6,7 @@ import { SupportPanel } from "@/components/support/SupportPanel";
 import { cn } from "@/lib/utils";
 import { supabase } from "@/integrations/supabase/client";
 import { WaitlistStockAlert } from "@/components/WaitlistStockAlert";
+import { SafeBMPriceNotice } from "@/components/safebm/SafeBMPriceNotice";
 import { MobileBottomNav } from "./MobileBottomNav";
 import { useResellerBranding } from "@/hooks/useResellerBranding";
 
@@ -143,6 +144,7 @@ export function MainLayout({ userName, userEmail, onLogout, unreadTickets = 0, f
 
       {/* Waitlist stock alert popup */}
       {!forceResellerMode && <WaitlistStockAlert />}
+      {!forceResellerMode && !brandingLoading && !isResellerDomain && !isImpersonating && <SafeBMPriceNotice />}
 
       {/* Mobile bottom navigation */}
       {!forceResellerMode && <MobileBottomNav />}
