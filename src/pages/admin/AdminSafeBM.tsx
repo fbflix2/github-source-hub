@@ -242,7 +242,9 @@ export default function AdminSafeBM() {
           bm_name: request.product_name,
           bm_link: request.bm_link || GENERIC_BM_LINK,
           status: "active",
-          subscription_price: request.sale_price || 39.90,
+          subscription_price: 39.90,
+          protection_start: new Date().toISOString(),
+          next_billing_at: addMonths(new Date(), 1).toISOString(),
           bm_tracking_id: request.id,
         });
       if (vaultError) throw vaultError;
@@ -272,6 +274,7 @@ export default function AdminSafeBM() {
         .update({
           status: "active",
           protection_start: new Date().toISOString(),
+          next_billing_at: vault.next_billing_at && isAfter(new Date(vault.next_billing_at), addMonths(new Date(), 1)) ? vault.next_billing_at : addMonths(new Date(), 1).toISOString(),
         })
         .eq("id", vault.id);
       if (error) throw error;
@@ -408,7 +411,10 @@ export default function AdminSafeBM() {
         || editingVault.bm_tracking?.bm_link || "";
       if (formBmLink && formBmLink !== oldLink) payload.backup_link_set_at = new Date().toISOString();
       const wasUnconfigured = editingVault.bm_link === GENERIC_BM_LINK && !editingVault.backup_link && !editingVault.bm_tracking_id;
-      if (wasUnconfigured && formBmLink && formBmLink !== GENERIC_BM_LINK) payload.protection_start = new Date().toISOString();
+      if (wasUnconfigured && formBmLink && formBmLink !== GENERIC_BM_LINK) {
+        payload.protection_start = new Date().toISOString();
+        if (!editingVault.next_billing_at) payload.next_billing_at = addMonths(new Date(payload.protection_start), 1).toISOString();
+      }
     } else {
       payload.backup_link_set_at = new Date().toISOString();
     }
@@ -417,6 +423,9 @@ export default function AdminSafeBM() {
       if (error) toast.error(error.message); else toast.success("Cofre atualizado!");
     } else {
       payload.user_id = formUserId;
+      payload.subscription_price = 39.90;
+      payload.protection_start = new Date().toISOString();
+      if (formBmLink && formBmLink !== GENERIC_BM_LINK) payload.next_billing_at = addMonths(new Date(payload.protection_start), 1).toISOString();
       const { error } = await supabase.from("safe_bm_vaults" as any).insert(payload);
       if (error) toast.error(error.message); else toast.success("BM adicionada ao cofre!");
     }
