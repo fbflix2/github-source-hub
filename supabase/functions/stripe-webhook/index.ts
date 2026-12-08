@@ -67,6 +67,18 @@ Deno.serve(async (req) => {
       const paymentId = object?.metadata?.payment_id
       const orderId = object?.metadata?.order_id
 
+      // The event is not financial proof: verify the intent using Stripe's API.
+      const stripeSecret=(Deno.env.get('STRIPE_SECRET_KEY') || '').trim()
+      if (!stripeSecret || !object?.id || !paymentId) return new Response('verification unavailable',{status:503,headers:corsHeaders})
+      const verify=await fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(object.id)}`,{headers:{Authorization:`Bearer ${stripeSecret}`}})
+      if(!verify.ok) return new Response('verification unavailable',{status:503,headers:corsHeaders})
+      const intent=await verify.json()
+      if(intent.status!=='succeeded' || intent.currency!=='brl' || intent.metadata?.payment_id!==paymentId || (intent.metadata?.order_id||'')!==(orderId||'')) return new Response('payment not verified',{status:409,headers:corsHeaders})
+      const {data: safeResult,error: safeError}=await admin.rpc('safebm_complete_external',{p_payment:paymentId,p_gateway:'stripe',p_amount:Number(intent.amount_received)/100,p_reference:intent.id})
+      if(safeError) return new Response('SafeBM reconciliation required',{status:503,headers:corsHeaders})
+      if(safeResult==='completed') return new Response(JSON.stringify({received:true,safe_bm:true}),{headers:{...corsHeaders,'Content-Type':'application/json'}})
+      if(safeResult==='review') return new Response('SafeBM reconciliation required',{status:409,headers:corsHeaders})
+
       if (paymentId) {
         await admin.from('payments').update({ status: 'completed' }).eq('id', paymentId)
       }
