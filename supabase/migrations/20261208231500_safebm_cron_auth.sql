@@ -1,0 +1,4 @@
+DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM vault.secrets WHERE name='safebm_cron_auth') THEN PERFORM vault.create_secret(gen_random_uuid()::text||gen_random_uuid()::text,'safebm_cron_auth','SafeBM internal scheduler authentication'); END IF; END $$;
+CREATE OR REPLACE FUNCTION public.safebm_validate_cron(p_token text) RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path='' AS $$ SELECT coalesce(length(p_token)>=64 AND EXISTS(SELECT 1 FROM vault.decrypted_secrets WHERE name='safebm_cron_auth' AND decrypted_secret=p_token),false) $$;
+REVOKE ALL ON FUNCTION public.safebm_validate_cron(text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.safebm_validate_cron(text) TO service_role;
