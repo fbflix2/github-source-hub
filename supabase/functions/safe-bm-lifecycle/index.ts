@@ -1,5 +1,5 @@
  import { createClient } from "npm:@supabase/supabase-js@2";
-import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
+
  
  const corsHeaders = {
    "Access-Control-Allow-Origin": "*",
@@ -50,7 +50,9 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
 
      let body: any = {};
      try { body = await req.json(); } catch {}
-     const dryRun = !internal || body?.dry_run !== false; // Explicit opt-in required even for internal callers; cron remains simulation-only.
+     // Authenticated scheduler may run wallet-only billing. Card collection stays disabled.
+     const dryRun = body?.dry_run !== false || body?.wallet_only !== true;
+     const billingMode = dryRun ? "simulation" : "wallet_only";
      const horizonDays = dryRun && Number.isInteger(body?.preview_days) ? Math.max(0, Math.min(30, body.preview_days)) : 0;
      const cutoff = new Date(Date.now() + horizonDays * 86400000).toISOString();
  
@@ -64,7 +66,7 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
         .lte("next_billing_at", cutoff);
  
      if (vaultsErr) throw vaultsErr;
-     if (!vaults?.length) return ok({ success: true, dry_run: dryRun, preview_days: horizonDays, message: "Nenhum Safe BM para cobrar", processed: 0, results: [] });
+     if (!vaults?.length) return ok({ success: true, dry_run: dryRun, billing_mode: billingMode, preview_days: horizonDays, message: "Nenhum Safe BM para cobrar", processed: 0, results: [] });
  
      const results = [];
      const waQueue: {phone:string;message:string;user_id:string;vault_id:string;due_at:string;stage:string;grace:Record<string,any>}[] = [];
@@ -103,27 +105,12 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
            results.push({id:vault.id,status:"would_pay",amount:price});
          }
        } else {
-        // Never consume a separate prepaid subscription automatically.
         if (!dryRun) {
-          const {data:claimed,error:claimError}=await admin.rpc("safebm_claim_card",{p_vault:vault.id,p_due:vault.next_billing_at});
-          if(claimError) throw claimError;
-          if(claimed) {
-            const card=await chargeSavedCard(admin,{userId,amount:price,description:`Renovação Safe BM: ${vault.bm_name}`,kind:"safe_bm_renewal",referenceId:vault.id,idempotencyKey:`safebm-${vault.id}-${new Date(vault.next_billing_at).getTime()}`});
-            if(card.ok && card.paymentIntentId) {
-              const {data:finished,error:finishError}=await admin.rpc("safebm_finish_card",{p_vault:vault.id,p_due:vault.next_billing_at,p_intent:card.paymentIntentId});
-              if(finishError || !finished) throw new Error("Card payment requires reconciliation");
-              results.push({id:vault.id,status:"paid_card",amount:price});
-              continue;
-            }
-            const {error:reviewError}=await admin.from("safebm_card_cycles").update({state:"review"}).eq("vault_id",vault.id).eq("due_at",vault.next_billing_at).eq("state","reserved");
-            if(reviewError) throw reviewError;
-            results.push({id:vault.id,status:"card_review"});
-            continue;
-          }
-          const {data:hold,error:holdError}=await admin.from("safebm_card_cycles").select("state").eq("vault_id",vault.id).eq("due_at",vault.next_billing_at).maybeSingle();
-          if(holdError) throw holdError;
-          if(hold) { results.push({id:vault.id,status:"card_review"}); continue; }
+          // Do not charge a saved card or suspend service during the wallet-only rollout.
+          results.push({id:vault.id,status:"insufficient_wallet_review"});
+          continue;
         }
+        // Simulation only: no provider calls or customer notifications.
 
         // No donor available -> GRACE PERIOD LOGIC
          const diff = daysDiff(vault.next_billing_at);
@@ -182,7 +169,7 @@ import { chargeSavedCard } from "../_shared/stripe-offsession.ts";
        else results.push({id:wa.vault_id,status:"notification_sent",stage:wa.stage});
      }
  
-     return ok({ success: true, dry_run: dryRun, preview_days: horizonDays, processed: vaults.length, results });
+     return ok({ success: true, dry_run: dryRun, billing_mode: billingMode, preview_days: horizonDays, processed: vaults.length, results });
    } catch (error: any) {
      console.error("[safe-bm-lifecycle] Error:", error);
      return new Response(JSON.stringify({ error: error.message }), { status: 500, headers: corsHeaders });
