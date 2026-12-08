@@ -74,20 +74,27 @@ Deno.serve(async (req) => {
 
       const { data: payment } = await admin
         .from('payments')
-        .select('id, user_id, gateway_reference, metadata')
+        .select('id, user_id, gateway_reference, metadata, amount, status, order_id, gateway')
         .eq('id', paymentId)
         .maybeSingle()
 
       if (!payment || payment.user_id !== userId) return json({ error: 'Pagamento não encontrado' }, 404)
 
-      await admin.from('payments').update({ order_id: orderId }).eq('id', paymentId)
+      if (payment.gateway !== 'stripe' || payment.status !== 'pending' || !payment.gateway_reference || (payment.order_id && payment.order_id !== orderId)) return json({error:'Pagamento indisponível'},409)
+      const intentCheck = await stripeFetch(secret,`/payment_intents/${payment.gateway_reference}`)
+      if (!intentCheck.ok || !['requires_payment_method','requires_confirmation'].includes(intentCheck.data?.status) || intentCheck.data?.metadata?.payment_id !== paymentId || Number(intentCheck.data?.amount) !== Math.round(Number(payment.amount)*100) || intentCheck.data?.currency !== 'brl') return json({error:'Pagamento não validado'},409)
+      const {error: validationError}=await admin.rpc('safebm_prepare_external',{p_user:userId,p_order:orderId,p_amount:Number(payment.amount),p_renewals:Array.isArray(body.safe_bm_renewal_ids)?body.safe_bm_renewal_ids:[]})
+      if(validationError) return json({error:validationError.message},409)
+      const {error: attachError}=await admin.from('payments').update({order_id:orderId}).eq('id',paymentId)
+      if(attachError) throw attachError
 
       if (payment.gateway_reference) {
-        await stripeFetch(
+        const attached = await stripeFetch(
           secret,
           `/payment_intents/${payment.gateway_reference}`,
           form({ 'metadata[order_id]': orderId }),
         )
+        if (!attached.ok) return json({error:'Não foi possível vincular o pagamento na Stripe'},502)
       }
       return json({ success: true })
     }
