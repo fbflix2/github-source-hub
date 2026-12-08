@@ -61,7 +61,7 @@ export default function SafeBMRenewalModal({ open, onClose, vaults, initialSelec
   const totalAmount = useMemo(() => {
     return expiredOrExpiring
       .filter(v => selectedIds.includes(v.id))
-      .reduce((sum, v) => sum + (v.subscription_price || 9.99), 0);
+      .reduce((sum, v) => sum + (v.subscription_price || 39.90), 0);
   }, [expiredOrExpiring, selectedIds]);
 
   const toggleVault = (id: string) => {
@@ -100,7 +100,7 @@ export default function SafeBMRenewalModal({ open, onClose, vaults, initialSelec
         return {
           vault_id: id,
           user_id: user.id,
-          amount: v?.subscription_price || 9.99,
+          amount: v?.subscription_price || 39.90,
           status: 'pending'
         };
       });
