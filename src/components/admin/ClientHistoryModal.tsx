@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -56,6 +57,8 @@ const statusLabels: Record<string, string> = {
 };
 
 export default function ClientHistoryModal({ open, onClose, onBalanceUpdate, client }: ClientHistoryModalProps) {
+  const {role} = useAdminAuth();
+  const canViewFinance = role === "admin";
   const [loading, setLoading] = useState(true);
   const [orders, setOrders] = useState<OrderItem[]>([]);
   const [walletTxs, setWalletTxs] = useState<WalletItem[]>([]);
@@ -71,7 +74,7 @@ export default function ClientHistoryModal({ open, onClose, onBalanceUpdate, cli
     if (open && client) {
       fetchAll();
     }
-  }, [open, client]);
+  }, [open, client, role]);
 
   const fetchAll = async () => {
     if (!client) return;
@@ -208,12 +211,12 @@ export default function ClientHistoryModal({ open, onClose, onBalanceUpdate, cli
                 <span className="flex items-center gap-1">
                   <Clock className="size-3" /> Cliente há {clientSince}
                 </span>
-                <span className="flex items-center gap-1">
+                {canViewFinance && (<span className="flex items-center gap-1">
                   <Wallet className="size-3" /> Saldo: {formatCurrency(client.balance)}
-                </span>
-                <span className="flex items-center gap-1">
+                </span>)}
+                {canViewFinance && (<span className="flex items-center gap-1">
                   <ShoppingBag className="size-3" /> Total gasto: {formatCurrency(totalSpent)}
-                </span>
+                </span>)}
                 <span className="flex items-center gap-1">
                   <Clock className="size-3" /> Último acesso: {lastSeenAt
                     ? new Date(lastSeenAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })
@@ -222,7 +225,7 @@ export default function ClientHistoryModal({ open, onClose, onBalanceUpdate, cli
               </div>
             </div>
           </div>
-          <Button
+          {canViewFinance && (<Button
             variant="outline"
             size="sm"
             onClick={() => setShowAdjustBalance(true)}
@@ -230,12 +233,12 @@ export default function ClientHistoryModal({ open, onClose, onBalanceUpdate, cli
           >
             <DollarSign className="size-3.5" />
             Ajustar Saldo
-          </Button>
+          </Button>)}
         </div>
 
         {/* Tabs */}
         <div className="flex gap-1 border-b border-border overflow-x-auto scrollbar-hide">
-          {tabs.map((tab) => (
+          {tabs.filter(tab => canViewFinance || tab.key !== "wallet").map((tab) => (
             <button
               key={tab.key}
               onClick={() => setActiveTab(tab.key)}
@@ -288,7 +291,7 @@ export default function ClientHistoryModal({ open, onClose, onBalanceUpdate, cli
                 </div>
               )}
 
-              {activeTab === "wallet" && (
+              {canViewFinance && activeTab === "wallet" && (
                 <div className="space-y-2 py-3">
                   {walletTxs.length === 0 ? (
                     <p className="text-center text-muted-foreground text-sm py-8">Nenhuma transação encontrada.</p>
@@ -357,7 +360,7 @@ export default function ClientHistoryModal({ open, onClose, onBalanceUpdate, cli
     </Dialog>
 
     <AdjustBalanceModal
-      open={showAdjustBalance}
+      open={canViewFinance && showAdjustBalance}
       onClose={() => setShowAdjustBalance(false)}
       client={client}
       onUpdate={() => {
