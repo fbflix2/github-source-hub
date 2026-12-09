@@ -7,7 +7,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { MessageCircle, Send, Search, User, Loader2, RefreshCw, CheckCircle2, RotateCw, Zap, Plus, Trash2, UserCheck, Paperclip, Mic, Square, StickyNote, Tag as TagIcon, X, Volume2, VolumeX, Sparkles, Filter, Inbox, Clock, ArrowRightLeft, Lock } from "lucide-react";
-import { PenLine } from "lucide-react";
+import { whatsappAudio } from "@/lib/whatsapp-audio";
+import { PenLine, Reply } from "lucide-react";
 import { Check, CheckCheck } from "lucide-react";
 import { ConversationTransferModal } from "@/components/admin/ConversationTransferModal";
 import { AudioMessagePlayer } from "@/components/admin/AudioMessagePlayer";
@@ -53,6 +54,7 @@ type Message = {
   sender_department_id?: string | null;
   wapi_message_id?: string | null;
   edited_at?: string | null;
+  reply_to_message_id?: string | null;
 };
 
 type TeamMember = { user_id: string; full_name: string | null };
@@ -68,6 +70,12 @@ export default function AdminWhatsAppCRM() {
   const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState("");
+  const [replyTarget,setReplyTarget]=useState<Message|null>(null);
+  const [audioDraft,setAudioDraft]=useState<{file:Blob;phone:string;replyId:string|null}|null>(null);
+  const activePhoneRef=useRef<string|null>(null);
+  activePhoneRef.current=selectedPhone;
+  const audioBusy=useRef(false);
+  useEffect(()=>{setReplyTarget(null);setAudioDraft(null);},[selectedPhone]);
   const [sending, setSending] = useState(false);
   const [editingMessage, setEditingMessage] = useState<Message | null>(null);
   const [editText, setEditText] = useState("");
@@ -200,7 +208,7 @@ export default function AdminWhatsAppCRM() {
       if (!selectedPhone || !mayOpenThread) return [];
       const { data, error } = await supabase
         .from("whatsapp_messages")
-        .select("id, phone, direction, from_me, body, message_type, media_url, status, created_at, sender_user_id, sender_department_id, wapi_message_id, edited_at" as any)
+        .select("id, phone, direction, from_me, body, message_type, media_url, status, created_at, sender_user_id, sender_department_id, wapi_message_id, edited_at, reply_to_message_id" as any)
         .eq("phone", selectedPhone)
         .order("created_at", { ascending: false }).order("id", { ascending: false })
         .limit(500);
@@ -526,8 +534,11 @@ export default function AdminWhatsAppCRM() {
     }
   };
 
+  const describeSendError = async (error:any) => {try {const payload=await error.context?.json();return payload?.error || error.message;} catch {return error.message || "Falha no envio";}};
+  const quoteLabel=(m:Message)=>m.from_me ? formatSender(m.sender_user_id,m.sender_department_id)||"Você" : selectedConvo?.contact_name||"Cliente";
+  const quoteText=(m:Message)=>m.body?.trim() || ({audio:"[Áudio]",image:"[Imagem]",video:"[Vídeo]"} as Record<string,string>)[m.message_type] || "[Mensagem]";
   const handleSend = async () => {
-    if (!canSend || !selectedPhone || !draft.trim() || sending) return;
+    if (!canSend || !selectedPhone || !draft.trim() || sending || recording || uploading || audioDraft) return;
     setSending(true);
     try {
       const message = appendSignature(draft.trim());
@@ -540,11 +551,12 @@ export default function AdminWhatsAppCRM() {
           user_id: selectedConvo?.client_user_id || null,
           sender_user_id: me,
           sender_department_id: myDeptId,
+          reply_to_message_id: replyTarget?.phone===selectedPhone ? replyTarget.id : null,
         },
       });
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
-      setDraft("");
+      if (error) throw new Error(await describeSendError(error));
+      if (!data?.success) throw new Error(data?.error || data?.reason || "Envio não confirmado");
+      setDraft(""); setReplyTarget(null);
       // Auto-mark as open when staff replies
       if (selectedConvo?.status === "resolved") {
         await updateConvo({ status: "open" });
@@ -624,7 +636,9 @@ export default function AdminWhatsAppCRM() {
     setUploading(true);
     try {
       const ext = fileName.includes(".") ? fileName.split(".").pop()!.toLowerCase() : (isImage ? "jpg" : isAudio ? "ogg" : isVideo ? "mp4" : "bin");
-      const url = await uploadToBucket(file, ext);
+      const converted = isAudio ? await whatsappAudio(file) : {file,ext};
+      if(activePhoneRef.current!==selectedPhone) throw new Error("Conversa alterada");
+      const url = await uploadToBucket(converted.file, converted.ext);
       if (!url) return;
       const caption = draft.trim();
       let payload: any = {
@@ -642,6 +656,7 @@ export default function AdminWhatsAppCRM() {
       } else if (isAudio) {
         payload.action = "send-audio";
         payload.audio_url = url;
+        payload.reply_to_message_id = replyTarget?.phone===selectedPhone ? replyTarget.id : null;
       } else if (isVideo) {
         payload.action = "send-video";
         payload.video_url = url;
@@ -650,12 +665,13 @@ export default function AdminWhatsAppCRM() {
       } else {
         // Documents: send as text with link (wapi-send sem ação de documento)
         payload.action = "send-text";
+        payload.reply_to_message_id = replyTarget?.phone===selectedPhone ? replyTarget.id : null;
         payload.message = appendSignature((caption ? caption + "\n\n" : "") + `📎 ${fileName}\n${url}`);
       }
       const { data, error } = await supabase.functions.invoke("wapi-send", { body: payload });
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
-      setDraft("");
+      if (error) throw new Error(await describeSendError(error));
+      if (!data?.success) throw new Error(data?.error || data?.reason || "Envio não confirmado");
+      setDraft(""); setReplyTarget(null);
       if (selectedConvo?.status === "resolved") await updateConvo({ status: "open" });
       refetchMessages();
     } catch (err: any) {
@@ -681,48 +697,48 @@ export default function AdminWhatsAppCRM() {
   };
 
   const startRecording = async () => {
-    if (!canSend) return;
+    if (!canSend || !selectedPhone || audioBusy.current || mediaRecorderRef.current) return;
+    const phone=selectedPhone, replyId=replyTarget?.phone===phone?replyTarget.id:null;
+    let stream:MediaStream|undefined;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "audio/webm";
-      const mr = new MediaRecorder(stream, { mimeType: mime });
-      recordedChunksRef.current = [];
-      mr.ondataavailable = (e) => { if (e.data.size > 0) recordedChunksRef.current.push(e.data); };
-      mr.onstop = async () => {
-        stream.getTracks().forEach(t => t.stop());
-        const blob = new Blob(recordedChunksRef.current, { type: mime });
-        if (blob.size < 800) { toast.error("Áudio muito curto"); return; }
-        setUploading(true);
-        try {
-          const url = await uploadToBucket(blob, "webm");
-          if (!url || !selectedPhone) return;
-          const { data, error } = await supabase.functions.invoke("wapi-send", {
-            body: { action: "send-audio", phone: selectedPhone, audio_url: url, event_key: "crm_manual", user_id: selectedConvo?.client_user_id || null, sender_user_id: me, sender_department_id: myDeptId },
-          });
-          if (error) throw error;
-          if (data?.error) throw new Error(data.error);
-          if (selectedConvo?.status === "resolved") await updateConvo({ status: "open" });
-          refetchMessages();
-        } catch (err: any) {
-          toast.error("Erro ao enviar áudio: " + (err.message || err));
-        } finally {
-          setUploading(false);
-        }
+      audioBusy.current=true;
+      stream=await navigator.mediaDevices.getUserMedia({audio:true});
+      if(activePhoneRef.current!==phone) {stream.getTracks().forEach(t=>t.stop());return;}
+      const mime=["audio/ogg;codecs=opus","audio/webm;codecs=opus","audio/webm","audio/mp4"].find(t=>MediaRecorder.isTypeSupported(t));
+      const mr=new MediaRecorder(stream,mime?{mimeType:mime}:undefined);
+      const chunks:Blob[]=[];
+      mr.ondataavailable=e=>{if(e.data.size) chunks.push(e.data);};
+      mr.onstop=()=>{
+        stream?.getTracks().forEach(t=>t.stop());
+        setRecording(false);mediaRecorderRef.current=null;
+        const file=new Blob(chunks,{type:mr.mimeType});
+        if(activePhoneRef.current!==phone) return;
+        if(file.size<800){toast.error("Áudio muito curto");return;}
+        setAudioDraft({file,phone,replyId});
       };
-      mr.start();
-      mediaRecorderRef.current = mr;
-      setRecording(true);
-    } catch (e: any) {
-      toast.error("Microfone indisponível: " + (e.message || e));
-    }
+      mr.onerror=()=>{stream?.getTracks().forEach(t=>t.stop());mediaRecorderRef.current=null;setRecording(false);toast.error("Falha ao gravar áudio");};
+      mr.start();mediaRecorderRef.current=mr;setRecording(true);
+    } catch(e:any){stream?.getTracks().forEach(t=>t.stop());toast.error("Microfone indisponível: "+e.message);}
+    finally{audioBusy.current=false;}
   };
-
-  const stopRecording = () => {
-    mediaRecorderRef.current?.stop();
-    mediaRecorderRef.current = null;
-    setRecording(false);
+  const stopRecording=()=>{const mr=mediaRecorderRef.current;if(mr&&mr.state!=="inactive") mr.stop();};
+  useEffect(()=>()=>{const mr=mediaRecorderRef.current;if(mr&&mr.state!=="inactive") {mr.onstop=null;mr.stream.getTracks().forEach(t=>t.stop());mr.stop();mediaRecorderRef.current=null;}},[selectedPhone]);
+  const sendRecordedAudio=async()=>{
+    if(!audioDraft||!canSend||audioDraft.phone!==selectedPhone||audioBusy.current) return;
+    const target=audioDraft;audioBusy.current=true;setUploading(true);
+    try{
+      const converted=await whatsappAudio(target.file);
+      if(activePhoneRef.current!==target.phone) return;
+      const url=await uploadToBucket(converted.file,converted.ext);
+      if(!url||activePhoneRef.current!==target.phone) return;
+      const {data,error}=await supabase.functions.invoke("wapi-send",{body:{action:"send-audio",phone:target.phone,audio_url:url,event_key:"crm_manual",user_id:selectedConvo?.client_user_id||null,sender_user_id:me,sender_department_id:myDeptId,reply_to_message_id:target.replyId}});
+      if(error)throw new Error(await describeSendError(error));
+      if(!data?.success)throw new Error(data?.error||data?.reason||"Envio não confirmado");
+      if(activePhoneRef.current===target.phone){setAudioDraft(null);setReplyTarget(null);if(selectedConvo?.status==="resolved")await updateConvo({status:"open"});refetchMessages();refetchConvos();}
+      toast.success("Áudio enviado");
+    }catch(e:any){toast.error("Erro ao enviar áudio: "+e.message);}
+    finally{audioBusy.current=false;setUploading(false);}
   };
-
   const handleAddTag = async () => {
     const t = newTag.trim().toLowerCase();
     if (!t || !selectedConvo) return;
@@ -1157,7 +1173,7 @@ export default function AdminWhatsAppCRM() {
                   <div className="text-center text-[12px] text-zinc-600 py-12">Sem mensagens nesta conversa.</div>
                 ) : (
                   messages.map(m => (
-                    <div key={m.id} className={`flex animate-fade-in ${m.from_me ? "justify-end" : "justify-start"}`}>
+                    <div id={`wa-msg-${m.id}`} key={m.id} className={`flex animate-fade-in ${m.from_me ? "justify-end" : "justify-start"}`}>
                       <div className={`max-w-[72%] rounded-[16px] px-3.5 py-2 text-[13px] leading-relaxed shadow-[0_2px_10px_-6px_rgba(0,0,0,0.4)] ${
                         m.from_me
                           ? "text-white rounded-br-[6px]"
@@ -1171,6 +1187,7 @@ export default function AdminWhatsAppCRM() {
                             {(() => { const label = formatSender(m.sender_user_id, m.sender_department_id) || ""; const [name, ...department] = label.split(" | "); return <><strong>{name}</strong>{department.length > 0 ? ` | ${department.join(" | ")}` : ""}</>; })()}
                           </div>
                         )}
+                        {m.reply_to_message_id && (()=>{const original=messages.find(x=>x.id===m.reply_to_message_id);return <button type="button" onClick={()=>document.getElementById(`wa-msg-${m.reply_to_message_id}`)?.scrollIntoView({behavior:"smooth",block:"center"})} className="block w-full text-left border-l-2 border-emerald-500 bg-black/20 rounded-md p-2 mb-2"><p className="text-xs font-semibold text-emerald-400">{original?quoteLabel(original):"Mensagem citada"}</p><p className="text-xs truncate opacity-80">{original?quoteText(original):"Mensagem original fora do histórico carregado"}</p></button>})()}
                         {m.media_url && m.message_type === "image" && (
                           <button
                             type="button"
@@ -1206,6 +1223,7 @@ export default function AdminWhatsAppCRM() {
                           <div className="whitespace-pre-wrap break-words">{m.body || "(vazio)"}</div>
                         )}
                         <div className={`flex items-center justify-end gap-1 mt-1 ${m.from_me ? "text-white/75" : "text-zinc-500"}`}>
+                          {canSend && m.wapi_message_id && !recording && !uploading && !audioDraft && <button type="button" className="inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-white/10 text-[10px]" onClick={()=>setReplyTarget(m)} title="Responder mensagem"><Reply className="size-3"/> Responder</button>}
                           {mayEditMessage(m) && <button type="button" className="inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-white/10 text-[10px]" title="Editar mensagem" onClick={()=>{setEditingMessage(m);setEditText(m.body || "");}}><PenLine className="size-3"/> Editar</button>}
                           {m.edited_at && <span className="text-[9.5px]">Editada</span>}
                           <span className="text-[9.5px] tabular-nums">
@@ -1227,6 +1245,8 @@ export default function AdminWhatsAppCRM() {
               </div>
 
               <div className="px-5 py-4 space-y-3 border-t border-white/[0.04]" style={{ background: "#17191D" }}>
+                {replyTarget?.phone===selectedPhone && <div className="flex items-center gap-2 border-l-2 border-emerald-500 rounded-lg bg-black/20 px-3 py-2"><Reply className="size-4 text-emerald-400"/><div className="flex-1 min-w-0"><p className="text-xs text-emerald-400 font-semibold">{quoteLabel(replyTarget)}</p><p className="truncate text-xs text-zinc-300">{quoteText(replyTarget)}</p></div><button disabled={recording||uploading||!!audioDraft} onClick={()=>setReplyTarget(null)} title="Cancelar resposta"><X className="size-4"/></button></div>}
+                {audioDraft?.phone===selectedPhone && <div className="flex items-center gap-2 rounded-lg border border-white/10 p-2"><Mic className="size-4"/><span className="flex-1 text-xs">Áudio gravado — pronto para enviar</span><Button size="sm" variant="outline" disabled={uploading} onClick={()=>setAudioDraft(null)}>Descartar</Button><Button size="sm" disabled={!canSend||uploading} onClick={sendRecordedAudio}>{uploading?"Enviando...":"Enviar áudio"}</Button></div>}
                 <div className="flex items-center justify-between gap-2 text-[11.5px] text-zinc-500">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <PenLine className="size-3 shrink-0" />
@@ -1275,7 +1295,7 @@ export default function AdminWhatsAppCRM() {
                 <button
                   type="button"
                   onClick={recording ? stopRecording : startRecording}
-                  disabled={(!canSend && !recording) || uploading}
+                  disabled={(!canSend && !recording) || uploading || !!audioDraft}
                   title={recording ? "Parar gravação" : "Gravar áudio"}
                   className={`shrink-0 size-11 rounded-[14px] border hover:-translate-y-[1px] active:scale-[0.98] transition-all duration-[180ms] flex items-center justify-center ${
                     recording
@@ -1311,7 +1331,7 @@ export default function AdminWhatsAppCRM() {
                 />
                 <button
                   onClick={handleSend}
-                  disabled={!canSend || !draft.trim() || sending}
+                  disabled={!canSend || !draft.trim() || sending || recording || uploading || !!audioDraft}
                   className="shrink-0 h-11 px-5 rounded-[14px] text-white text-[13px] font-medium flex items-center gap-2 disabled:opacity-40 hover:-translate-y-[1px] active:scale-[0.98] transition-all duration-[180ms] shadow-[0_8px_20px_-10px_rgba(34,197,94,0.6)]"
                   style={{ background: "linear-gradient(180deg,#22C55E 0%,#15803D 100%)" }}
                 >
