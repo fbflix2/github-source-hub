@@ -28,6 +28,7 @@ type Conversation = {
   status: string;
   assigned_to: string | null;
   department_id: string | null;
+  crm_transfer_pending?: boolean;
   client_user_id: string | null;
   tags: string[] | null;
   internal_notes: string | null;
@@ -78,9 +79,8 @@ export default function AdminWhatsAppCRM() {
   const [operatorLoaded, setOperatorLoaded] = useState(false);
   const [claiming, setClaiming] = useState(false);
   const [deptFilter, setDeptFilter] = useState("all");
-  const [transferCount, setTransferCount] = useState(0);
   const seenTransfers = useRef(new Set<string>());
-  const operatorStart = useRef(new Date().toISOString());
+  const [isAdmin, setIsAdmin] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [signature, setSignature] = useState<string>("");
   const [signatureDraft, setSignatureDraft] = useState<string>("");
@@ -108,6 +108,8 @@ export default function AdminWhatsAppCRM() {
           .select("department_id, wa_signature, full_name")
           .eq("user_id", uid)
           .maybeSingle();
+        const { data: adminRole } = await supabase.rpc("has_role", { _user_id: uid, _role: "admin" });
+        setIsAdmin(adminRole === true);
         setMyDeptId((prof as any)?.department_id ?? null);
         setOperatorName(prof?.full_name?.trim() || "");
         const sig = ((prof as any)?.wa_signature ?? "").toString();
@@ -119,7 +121,8 @@ export default function AdminWhatsAppCRM() {
   }, []);
 
   const { data: conversations = [], isLoading: loadingConvos, refetch: refetchConvos } = useQuery({
-    queryKey: ["wa-conversations"],
+    queryKey: ["wa-conversations", me, myDeptId],
+    enabled: !!me,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("whatsapp_conversations")
@@ -127,7 +130,16 @@ export default function AdminWhatsAppCRM() {
         .order("last_message_at", { ascending: false })
         .limit(200);
       if (error) throw error;
-      return data as Conversation[];
+      // Include pending transfers even if an old conversation is outside the recent inbox.
+      let pending: Conversation[] = [];
+      if (myDeptId && me) {
+        const result = await supabase.from("whatsapp_conversations").select("*").eq("department_id", myDeptId).eq("crm_transfer_pending" as any, true).eq("status", "open").or(`assigned_to.is.null,assigned_to.eq.${me}`).order("updated_at", { ascending: false }).limit(1000);
+        if (result.error) throw result.error;
+        pending = (result.data || []) as Conversation[];
+      }
+      const merged = new Map<string, Conversation>();
+      [...pending, ...((data || []) as Conversation[])].forEach(c => { if (!merged.has(c.phone)) merged.set(c.phone,c); });
+      return Array.from(merged.values());
     },
     refetchInterval: 15000,
   });
@@ -264,28 +276,17 @@ export default function AdminWhatsAppCRM() {
     return null;
   };
 
-  const { data: receivedTransfers = [] } = useQuery({
-    queryKey: ["wa-received-transfers", me, myDeptId],
-    enabled: operatorReady && !!me && !!myDeptId,
-    queryFn: async () => {
-      const { data, error } = await supabase.from("conversation_transfers" as any)
-        .select("id,conversation_phone,to_user_id,to_department_id,created_by,created_at")
-        .eq("kind", "whatsapp").eq("to_department_id", myDeptId!)
-        .gte("created_at", operatorStart.current).order("created_at", { ascending: false }).limit(100);
-      if (error) throw error;
-      return ((data || []) as any[]).filter(t => (!t.to_user_id || t.to_user_id === me) && t.created_by !== me);
-    },
-    staleTime: 0, refetchInterval: 15000, refetchIntervalInBackground: false,
-  });
+  const pendingTransfers = useMemo(() => conversations.filter(c => c.crm_transfer_pending && c.status === "open" && c.department_id === myDeptId && (!c.assigned_to || c.assigned_to === me)), [conversations, myDeptId, me]);
+  const transferCount = pendingTransfers.length;
   useEffect(() => {
-    const fresh = receivedTransfers.filter(t => !seenTransfers.current.has(t.id));
+    if (!operatorReady) return;
+    const pendingPhones = new Set(pendingTransfers.map(c => c.phone));
+    const fresh = pendingTransfers.filter(c => !seenTransfers.current.has(c.phone));
+    seenTransfers.current = pendingPhones;
     if (!fresh.length) return;
-    fresh.forEach(t => seenTransfers.current.add(t.id));
-    setTransferCount(n => n + fresh.length);
-    toast.info(`${fresh.length} atendimento(s) transferido(s) para seu departamento`);
+    toast.info(`${fresh.length} atendimento(s) aguardando aceite no seu departamento`);
     if (soundOn) playPing();
-    qc.invalidateQueries({ queryKey: ["wa-conversations"] });
-  }, [receivedTransfers, soundOn, qc]);
+  }, [pendingTransfers, operatorReady, soundOn]);
 
   // Quick replies
   const { data: quickReplies = [], refetch: refetchQr } = useQuery({
@@ -347,13 +348,10 @@ export default function AdminWhatsAppCRM() {
 
   // Mark as read when opening
   useEffect(() => {
-    if (!selectedPhone) return;
-    supabase
-      .from("whatsapp_conversations")
-      .update({ unread_count: 0 })
-      .eq("phone", selectedPhone)
-      .then(() => qc.invalidateQueries({ queryKey: ["wa-conversations"] }));
-  }, [selectedPhone, qc]);
+    if (!selectedPhone || !me || !operatorReady || !myDeptId) return;
+    supabase.from("whatsapp_conversations").update({ unread_count: 0 }).eq("phone", selectedPhone).eq("assigned_to", me).eq("department_id", myDeptId)
+      .then(({ error }) => { if (!error) qc.invalidateQueries({ queryKey: ["wa-conversations"] }); });
+  }, [selectedPhone, qc, me, operatorReady, myDeptId]);
 
   const filteredConvos = useMemo(() => {
     let list = conversations;
@@ -361,6 +359,7 @@ export default function AdminWhatsAppCRM() {
     if (assignFilter === "mine" && me) list = list.filter(c => c.assigned_to === me);
     if (assignFilter === "unassigned") list = list.filter(c => !c.assigned_to);
     if (deptFilter === "mine") list = list.filter(c => !!myDeptId && c.department_id === myDeptId);
+    if (deptFilter === "transfers") list = list.filter(c => pendingTransfers.some(t => t.phone === c.phone));
     if (deptFilter === "queue") list = list.filter(c => !c.assigned_to && (!c.department_id || c.department_id === myDeptId));
     if (tagFilter) list = list.filter(c => (c.tags || []).includes(tagFilter));
     if (!search) return list;
@@ -370,7 +369,7 @@ export default function AdminWhatsAppCRM() {
       (c.contact_name || "").toLowerCase().includes(q) ||
       (c.last_message_preview || "").toLowerCase().includes(q)
     );
-  }, [conversations, search, statusFilter, assignFilter, tagFilter, me, deptFilter, myDeptId]);
+  }, [conversations, search, statusFilter, assignFilter, tagFilter, me, deptFilter, myDeptId, pendingTransfers]);
 
   const allTags = useMemo(() => {
     const s = new Set<string>();
@@ -390,7 +389,7 @@ export default function AdminWhatsAppCRM() {
   const selectedConvo = conversations.find(c => c.phone === selectedPhone);
   const assignedMember = team.find(t => t.user_id === selectedConvo?.assigned_to);
   const operatorDepartment = myDeptId ? deptMap.get(myDeptId) : undefined;
-  const canSend = !!(operatorReady && me && myDeptId && selectedConvo?.assigned_to === me && selectedConvo?.department_id === myDeptId);
+  const canSend = !!(operatorReady && me && myDeptId && selectedConvo?.assigned_to === me && selectedConvo?.department_id === myDeptId && !selectedConvo?.crm_transfer_pending);
   const handleClaim = async () => {
     if (!operatorReady || !selectedPhone || claiming) return;
     setClaiming(true);
@@ -404,11 +403,11 @@ export default function AdminWhatsAppCRM() {
   };
 
   const updateConvo = async (patch: Partial<Conversation>) => {
-    if (!selectedPhone) return;
+    if (!canSend || !selectedPhone || !me || !myDeptId) return;
     const { error } = await supabase
       .from("whatsapp_conversations")
       .update({ ...patch, updated_at: new Date().toISOString() })
-      .eq("phone", selectedPhone);
+      .eq("phone", selectedPhone).eq("assigned_to", me).eq("department_id", myDeptId);
     if (error) { toast.error(error.message); return; }
     refetchConvos();
   };
@@ -748,7 +747,7 @@ export default function AdminWhatsAppCRM() {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => { setDeptFilter("mine"); setStatusFilter("open"); setAssignFilter("all"); setTagFilter(""); setSearch(""); setTransferCount(0); }}><ArrowRightLeft className="size-3.5 mr-1" /> Transferências {transferCount > 0 && <Badge className="ml-1">{transferCount}</Badge>}</Button>
+          <Button variant="outline" size="sm" onClick={() => { setDeptFilter("transfers"); setStatusFilter("open"); setAssignFilter("all"); setTagFilter(""); setSearch(""); }}><ArrowRightLeft className="size-3.5 mr-1" /> Transferências {transferCount > 0 && <Badge className="ml-1">{transferCount}</Badge>}</Button>
           <span className="text-xs text-zinc-400">{operatorReady ? `${operatorName} | ${operatorDepartment?.name}` : "Operador não iniciado"}</span>
           <button
             onClick={() => setSoundOn(s => !s)}
@@ -828,7 +827,7 @@ export default function AdminWhatsAppCRM() {
                 </button>
               ))}
             </div>
-            <Select value={deptFilter} onValueChange={setDeptFilter}><SelectTrigger className="h-8 mb-2 text-xs"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Todas as filas visíveis</SelectItem><SelectItem value="mine">Meu departamento</SelectItem><SelectItem value="queue">Aguardando atendimento</SelectItem></SelectContent></Select>
+            <Select value={deptFilter} onValueChange={setDeptFilter}><SelectTrigger className="h-8 mb-2 text-xs"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Todas as filas visíveis</SelectItem><SelectItem value="mine">Meu departamento</SelectItem><SelectItem value="queue">Aguardando atendimento</SelectItem><SelectItem value="transfers">Transferências pendentes</SelectItem></SelectContent></Select>
             <div className="flex gap-1.5">
               <Select value={assignFilter} onValueChange={(v: any) => setAssignFilter(v)}>
                 <SelectTrigger className="h-8 text-[11.5px] flex-1 rounded-[12px] bg-[#0F1013] border-white/[0.04] hover:border-white/[0.08] transition-colors">
@@ -873,7 +872,7 @@ export default function AdminWhatsAppCRM() {
                   return (
                   <button
                     key={c.phone}
-                    onClick={() => setSelectedPhone(c.phone)}
+                    onClick={() => { if (selectedPhone !== c.phone) setDraft(""); setSelectedPhone(c.phone); }}
                     className={`group relative w-full text-left p-3 rounded-[14px] transition-all duration-[180ms] flex gap-3 animate-fade-in ${
                       selected
                         ? "bg-[#1E2025] shadow-[0_6px_24px_-12px_rgba(0,0,0,0.7)]"
@@ -1004,7 +1003,7 @@ export default function AdminWhatsAppCRM() {
                 </div>
                 <div className="flex gap-1.5">
                   <span className="text-xs text-zinc-400 self-center">{selectedConvo?.department_id ? deptMap.get(selectedConvo.department_id)?.name : "Sem departamento"}</span>
-                  {!canSend && !selectedConvo?.assigned_to && <Button size="sm" disabled={claiming || !operatorReady || !!(selectedConvo?.department_id && selectedConvo.department_id !== myDeptId)} onClick={handleClaim}>{claiming ? "Assumindo..." : "Assumir"}</Button>}
+                  {!canSend && (!selectedConvo?.assigned_to || (selectedConvo?.assigned_to === me && selectedConvo?.crm_transfer_pending)) && <Button size="sm" disabled={claiming || !operatorReady || !!(selectedConvo?.department_id && selectedConvo.department_id !== myDeptId)} onClick={handleClaim}>{claiming ? "Assumindo..." : selectedConvo?.crm_transfer_pending ? "Aceitar transferência" : "Assumir"}</Button>}
                   <button
                     disabled={!canSend}
                     onClick={handleResolveToggle}
@@ -1020,7 +1019,7 @@ export default function AdminWhatsAppCRM() {
                       : <><CheckCircle2 className="size-3.5" /> Resolver</>}
                   </button>
                   <button
-                    disabled={!canSend}
+                    disabled={!canSend && !isAdmin}
                     onClick={() => setTransferOpen(true)}
                     title="Transferir atendimento"
                     className="h-8 px-3 rounded-[12px] text-[11.5px] bg-[#0F1013] border border-white/[0.06] text-zinc-300 hover:text-white hover:-translate-y-[1px] active:scale-[0.98] transition-all duration-[180ms] flex items-center gap-1.5"
