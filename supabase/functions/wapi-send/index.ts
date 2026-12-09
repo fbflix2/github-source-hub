@@ -222,6 +222,73 @@ Deno.serve(async (req) => {
      const body = await req.json();
      const { action } = body;
 
+
+     // Safe BM transactional notice: recipient, message and audit are derived server-side.
+     if (action === "safe-bm-notice") {
+       const token = req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
+       if (!token) return err("Sessão obrigatória", 401);
+       const { data: authData, error: authError } = await admin.auth.getUser(token);
+       const uid = authData?.user?.id;
+       if (authError || !uid) return err("Sessão inválida", 401);
+       const [{ data: staff, error: staffError }, { data: isAdmin, error: roleError }] = await Promise.all([
+         admin.rpc("is_staff", { _user_id: uid }), admin.rpc("has_role", { _user_id: uid, _role: "admin" }),
+       ]);
+       if (staffError || roleError || !staff) return err("Acesso negado", 403);
+       if (!isAdmin) {
+         const { data: permission, error: permissionError } = await admin.from("moderator_permissions").select("allowed_paths").eq("user_id", uid).maybeSingle();
+         if (permissionError || !permission?.allowed_paths?.includes("/admin/safe-bm")) return err("Acesso ao Safe BM não autorizado", 403);
+       }
+       const kind = body.notice_type;
+       if (!["expired", "restricted"].includes(kind) || !["preview", "send"].includes(body.mode) || typeof body.vault_id !== "string" || !/^[0-9a-f-]{36}$/i.test(body.vault_id)) return err("Solicitação inválida", 400);
+       const { data: vault, error: vaultError } = await admin.from("safe_bm_vaults").select("id,user_id,bm_name,status,billing_status,protection_start,last_billing_at,next_billing_at").eq("id", body.vault_id).maybeSingle();
+       if (vaultError || !vault) return err("BM não encontrada", 404);
+       const { data: client, error: clientError } = await admin.from("profiles").select("full_name,phone,reseller_id").eq("user_id", vault.user_id).maybeSingle();
+       if (clientError || !client) return err("Cadastro do cliente não localizado", 404);
+       if (client.reseller_id) return err("Cliente vinculado a revendedor. Envio direto não autorizado.", 403);
+       const rawPhone = (client.phone || "").trim();
+       const phone = normalizePhone(rawPhone);
+       if (!rawPhone || !/^[1-9]\d{9,14}$/.test(phone)) return err("Cliente sem número de WhatsApp válido", 422);
+       const anchor = new Date(vault.last_billing_at || vault.protection_start);
+       if (!Number.isFinite(anchor.getTime())) return err("Período de proteção inválido", 422);
+       const next = new Date(anchor);
+       const day = next.getUTCDate();
+       next.setUTCDate(1);
+       next.setUTCMonth(next.getUTCMonth() + 1);
+       const lastDay = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 0)).getUTCDate();
+       next.setUTCDate(Math.min(day, lastDay));
+       const stored = vault.next_billing_at ? Date.parse(vault.next_billing_at) : 0;
+       const expiry = new Date(Math.max(next.getTime(), Number.isFinite(stored) ? stored : 0));
+       const expiryText = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day:"2-digit",month:"2-digit",year:"numeric" }).format(expiry);
+       if (kind === "expired" && expiry.getTime() > Date.now()) return err("A assinatura ainda não está vencida. Atualize os dados e confira o período.", 409);
+       const name = (client.full_name || "").trim().split(/\s+/)[0] || "cliente";
+       const bm = vault.bm_name || "sua BM";
+       const message = kind === "expired"
+         ? `Olá, ${name}! Aqui é a equipe Safe BM da FBFLIX.\n\nO período de proteção registrado para a BM *${bm}* venceu em *${expiryText}*. Consulte os dados da assinatura no painel e, caso deseje continuar com o serviço, entre em contato para verificar a renovação.\n\nAcesse: https://fbflix.com.br/safe-bm\n\nEquipe Safe BM | FBFLIX`
+         : `Olá, ${name}! Aqui é a equipe Safe BM da FBFLIX.\n\nIdentificamos uma restrição/desativação na BM *${bm}*, conforme a verificação da nossa equipe. Essa situação é diferente do vencimento da assinatura Safe BM. Orientamos consultar o status na Meta e entrar em contato com nosso suporte para orientações sobre os próximos passos.\n\nEquipe Safe BM | FBFLIX`;
+       if (body.mode === "preview") return ok({ success: true, message, phone, client_name: client.full_name || "Cliente", bm_name: bm, expiry: expiryText });
+       if (kind === "restricted" && body.confirmed_restriction !== true) return err("Confirme que a restrição foi verificada", 400);
+       if (body.expected_message !== message || body.expected_phone !== phone) return err("Dados alterados. Abra a prévia novamente antes de enviar.", 409);
+       if (typeof body.request_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.request_id)) return err("Identificador de envio inválido", 400);
+       const eventKey = kind === "expired" ? "safebm_manual_expired" : "safebm_manual_restricted";
+       const { data: previous, error: previousError } = await admin.from("whatsapp_logs").select("id").eq("event_key",eventKey).contains("metadata",{vault_id:vault.id}).in("status",["sending","sent","delivered","read","replied"]).gte("created_at",new Date(Date.now()-60000).toISOString()).limit(1);
+       if (previousError) return err("Não foi possível verificar o histórico de avisos", 500);
+       if (previous?.length) return err("Já existe um envio recente para esta BM. Aguarde um minuto antes de repetir.",409);
+       const { error: logError } = await admin.from("whatsapp_logs").insert({ id:body.request_id,user_id:vault.user_id,phone,message_sent:message,status:"sending",event_key:eventKey,message_type:"text",metadata:{vault_id:vault.id,notice_type:kind,operator_id:uid,source:"safe_bm_monitoring"} });
+       if (logError) return err(logError.code === "23505" ? "Este envio já foi solicitado" : "Não foi possível registrar o aviso",logError.code === "23505" ? 409 : 500);
+       try {
+         const result = await wapiSendText(phone, message);
+         const sent = result.ok && result.data?.error !== true && result.data?.success !== false;
+         const messageId = getMessageId(result);
+         const { error: updateError } = await admin.from("whatsapp_logs").update({status:sent?"sent":"failed",wapi_message_id:messageId,error_message:sent?null:"Falha no provedor WhatsApp"}).eq("id",body.request_id);
+         if (!sent) return err("O provedor não confirmou o envio. Consulte o histórico antes de tentar novamente.",502);
+         const { error: threadError } = await admin.from("whatsapp_messages").insert({phone,wapi_message_id:messageId,direction:"out",from_me:true,body:message,message_type:"text",status:"sent"});
+         return ok({success:true,messageId,warning:updateError||threadError?"Enviado, mas houve falha ao atualizar o histórico.":null});
+       } catch (e) {
+         // An interrupted network request may have reached the provider. Do not mark it safe to retry.
+         return err("Envio sem confirmação. Consulte o histórico do WhatsApp antes de reenviar.",502);
+       }
+     }
+
      // Protect user-controlled send routes even when the caller omits crm_manual.
      // Scheduled queue and alert routes retain their existing internal integration.
      const directActions = ["send-text", "send-image", "send-audio", "send-video", "send-button"];
