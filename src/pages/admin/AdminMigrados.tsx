@@ -48,12 +48,14 @@ interface MigrationStats {
   migrated: number;
   direct_registrations: number;
   complete_profiles: number;
+  review: number;
 }
 
 interface MigrationData {
   pending_users: EnrichedUser[];
   migrated_users: EnrichedUser[];
   direct_users: EnrichedUser[];
+  review_users: EnrichedUser[];
   all_users: EnrichedUser[];
   stats: MigrationStats;
 }
@@ -131,8 +133,9 @@ export default function AdminMigrados() {
         pending_users: result?.pending_users || [],
         migrated_users: result?.migrated_users || [],
         direct_users: result?.direct_users || [],
+        review_users: result?.review_users || [],
         all_users: result?.all_users || [],
-        stats: result?.stats || { total_users: 0, pending: 0, migrated: 0, direct_registrations: 0, complete_profiles: 0 },
+        stats: result?.stats || { total_users: 0, pending: 0, migrated: 0, direct_registrations: 0, complete_profiles: 0, review: 0 },
       });
     } catch (err: any) {
       console.error("migration-stats error:", err);
@@ -155,6 +158,9 @@ export default function AdminMigrados() {
       case "complete":
         items = (data.all_users || []).filter((u) => u.profile_complete);
         break;
+      case "review":
+        items = data.review_users || [];
+        break;
       case "direct":
         items = data.direct_users || [];
         break;
@@ -169,12 +175,13 @@ export default function AdminMigrados() {
   }, [data, tab, search]);
 
   const counts = useMemo(() => {
-    if (!data) return { pending: 0, migrated: 0, complete: 0, direct: 0 };
+    if (!data) return { pending: 0, migrated: 0, complete: 0, direct: 0, review: 0 };
     return {
       pending: data.stats.pending,
       migrated: data.stats.migrated,
       complete: data.stats.complete_profiles,
       direct: data.stats.direct_registrations,
+      review: data.stats.review || 0,
     };
   }, [data]);
 
@@ -231,6 +238,7 @@ export default function AdminMigrados() {
           pending_users: update(prev.pending_users),
           migrated_users: update(prev.migrated_users),
           direct_users: update(prev.direct_users),
+          review_users: update(prev.review_users),
           all_users: update(prev.all_users),
         };
       });
@@ -263,7 +271,7 @@ export default function AdminMigrados() {
             Migração de Clientes
           </h1>
           <p className="text-base font-light text-muted-foreground">
-            Acompanhamento da base completa de clientes diretos, com classificação pelo primeiro acesso à nova plataforma.
+            Acompanhamento dos clientes da plataforma antiga e seus primeiros acessos à nova FBFLIX.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={fetchData} disabled={loading}>
@@ -272,7 +280,7 @@ export default function AdminMigrados() {
         </Button>
       </div>
 
-      {data && <><MigrationStatsCards stats={data.stats} /><p className="text-sm text-muted-foreground">Base de clientes diretos: {data.stats.total_users} clientes. Pendentes: sem primeiro acesso registrado. Migrados: com histórico de migração e primeiro acesso. Cadastros diretos: demais clientes com primeiro acesso.</p></>}
+      {data && <><MigrationStatsCards stats={data.stats} /><p className="text-sm text-muted-foreground">Base de clientes diretos: {data.stats.total_users} clientes. Pendentes: clientes da plataforma antiga sem registro de acesso à nova. Migrados: clientes antigos com primeiro acesso confirmado. Cadastros diretos: contas sem evidência de origem na plataforma antiga, mesmo sem login. Em revisão: clientes antigos com autenticação registrada, mas sem confirmação de primeiro acesso real.</p></>}
       {!data && <p role="alert" className="text-sm text-destructive">Não foi possível consultar a base. Confira sua permissão ou tente atualizar.</p>}
 
       {/* Tabs */}
@@ -291,6 +299,7 @@ export default function AdminMigrados() {
             <TabsTrigger value="direct" className="gap-1">
               <Users className="size-3.5" /> Cadastros Diretos ({counts.direct})
             </TabsTrigger>
+            <TabsTrigger value="review" className="gap-1"><AlertCircle className="size-3.5" /> Em revisão ({counts.review})</TabsTrigger>
 
           </TabsList>
           <div className="flex items-center gap-2">
@@ -462,6 +471,14 @@ export default function AdminMigrados() {
                 </TableRow>
               ))}
             </TableBody>
+          </EmptyOrTable>
+        </TabsContent>
+
+        <TabsContent value="review" className="mt-4">
+          <p className="text-xs text-muted-foreground mb-3">Contas antigas com autenticação registrada, mas sem primeiro acesso confirmado. Não entram na fila de notificações até conciliação.</p>
+          <EmptyOrTable items={filtered} emptyMessage="Nenhuma conta precisa de revisão.">
+            <TableHeader><TableRow><TH icon={Mail}>Email</TH><TH icon={Users}>Nome</TH><TH>Última autenticação</TH><TH>Status</TH></TableRow></TableHeader>
+            <TableBody>{filtered.map(e=><TableRow key={e.id}><TableCell>{e.email}</TableCell><TableCell>{e.full_name || "—"}</TableCell><TableCell>{formatDate(e.last_sign_in)}</TableCell><TableCell><Badge variant="outline">Acesso a confirmar</Badge></TableCell></TableRow>)}</TableBody>
           </EmptyOrTable>
         </TabsContent>
 
