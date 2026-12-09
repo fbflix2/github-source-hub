@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
+import MigrationStatsCards from "@/components/admin/migration/MigrationStatsCards";
 
 interface EnrichedUser {
   id: string;
@@ -218,9 +219,8 @@ export default function AdminMigrados() {
   async function handleToggleContacted(trackingId: string | null, email: string, current: boolean) {
     try {
       if (!trackingId) throw new Error("Registro não localizado na base de migração");
-      const {error}=await supabase.rpc("staff_migration_mark_contacted" as any,{p_id:trackingId,p_contacted:!current});
+      const {data:finalTrackingId,error}=await supabase.rpc("staff_migration_mark_client_contacted" as any,{p_id:trackingId,p_contacted:!current});
       if(error) throw error;
-      const finalTrackingId=trackingId;
       const tid = finalTrackingId;
       setData((prev) => {
         if (!prev) return prev;
@@ -263,7 +263,7 @@ export default function AdminMigrados() {
             Migração de Clientes
           </h1>
           <p className="text-base font-light text-muted-foreground">
-            Acompanhamento da base de migração cadastrada. A geração de credenciais permanece suspensa por segurança.
+            Acompanhamento da base completa de clientes diretos, com classificação pelo primeiro acesso à nova plataforma.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={fetchData} disabled={loading}>
@@ -272,7 +272,7 @@ export default function AdminMigrados() {
         </Button>
       </div>
 
-      {data && <p className="text-sm text-muted-foreground">Base rastreada: {data.stats.total_users} clientes. Os indicadores se referem somente a esta lista; cadastros diretos não estão disponíveis nesta consulta.</p>}
+      {data && <><MigrationStatsCards stats={data.stats} /><p className="text-sm text-muted-foreground">Base de clientes diretos: {data.stats.total_users} clientes. Pendentes: sem primeiro acesso registrado. Migrados: com histórico de migração e primeiro acesso. Cadastros diretos: demais clientes com primeiro acesso.</p></>}
       {!data && <p role="alert" className="text-sm text-destructive">Não foi possível consultar a base. Confira sua permissão ou tente atualizar.</p>}
 
       {/* Tabs */}
@@ -287,6 +287,9 @@ export default function AdminMigrados() {
             </TabsTrigger>
             <TabsTrigger value="complete" className="gap-1">
               <UserCheck className="size-3.5" /> Perfil Completo ({counts.complete})
+            </TabsTrigger>
+            <TabsTrigger value="direct" className="gap-1">
+              <Users className="size-3.5" /> Cadastros Diretos ({counts.direct})
             </TabsTrigger>
 
           </TabsList>
@@ -334,7 +337,7 @@ export default function AdminMigrados() {
                     <TableCell className="px-3 py-3 text-center">
                       <Checkbox
                         checked={e.contacted}
-                        onCheckedChange={() => handleToggleContacted(e.tracking_id, e.email, e.contacted)}
+                        onCheckedChange={() => handleToggleContacted(e.tracking_id || e.id, e.email, e.contacted)}
                         className="data-[state=checked]:bg-emerald-500 data-[state=checked]:border-emerald-500"
                       />
                     </TableCell>
@@ -447,9 +450,7 @@ export default function AdminMigrados() {
               <TableRow className="border-b border-border bg-muted/50 hover:bg-muted/50">
                 <TH icon={Mail}>Email</TH>
                 <TH>Nome</TH>
-                <TH>CPF</TH>
                 <TH>Telefone</TH>
-                <TH>Nascimento</TH>
               </TableRow>
             </TableHeader>
             <TableBody className="divide-y divide-border text-sm">
@@ -457,9 +458,7 @@ export default function AdminMigrados() {
                 <TableRow key={e.id} className="transition-colors hover:bg-muted/30">
                   <TableCell className="px-6 py-4 font-mono text-sm text-foreground">{e.email}</TableCell>
                   <TableCell className="px-6 py-4 font-medium text-foreground">{e.profile_data?.full_name || e.full_name || "—"}</TableCell>
-                  <TableCell className="px-6 py-4 text-muted-foreground">{e.profile_data?.cpf || "—"}</TableCell>
                   <TableCell className="px-6 py-4 text-muted-foreground">{e.profile_data?.phone || "—"}</TableCell>
-                  <TableCell className="px-6 py-4 text-muted-foreground">{e.profile_data?.birth_date || "—"}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
