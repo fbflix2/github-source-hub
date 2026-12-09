@@ -263,8 +263,8 @@ Deno.serve(async (req) => {
        const name = (client.full_name || "").trim().split(/\s+/)[0] || "cliente";
        const bm = vault.bm_name || "sua BM";
        const message = kind === "expired"
-         ? `Olá, ${name}! Aqui é a equipe Safe BM da FBFLIX.\n\nO período de proteção registrado para a BM *${bm}* venceu em *${expiryText}*. Consulte os dados da assinatura no painel e, caso deseje continuar com o serviço, entre em contato para verificar a renovação.\n\nAcesse: https://fbflix.com.br/safe-bm\n\nEquipe Safe BM | FBFLIX`
-         : `Olá, ${name}! Aqui é a equipe Safe BM da FBFLIX.\n\nIdentificamos uma restrição/desativação na BM *${bm}*, conforme a verificação da nossa equipe. Essa situação é diferente do vencimento da assinatura Safe BM. Orientamos consultar o status na Meta e entrar em contato com nosso suporte para orientações sobre os próximos passos.\n\nEquipe Safe BM | FBFLIX`;
+         ? `Olá, ${name}! Aqui é a equipe Safe BM da FBFLIX.\n\nO período de proteção registrado para a BM *${bm}* venceu em *${expiryText}*.\n\nPodemos reativar o Safe BM para a sua BM?\n\n*Andressa | Safe BM - FBFLIX*`
+         : `Olá, ${name}! Aqui é a equipe Safe BM da FBFLIX.\n\nIdentificamos uma restrição/desativação na BM *${bm}*, conforme a verificação da nossa equipe.\n\nPodemos ajudar você a verificar a situação da sua BM e orientar sobre os próximos passos?\n\n*Andressa | Safe BM - FBFLIX*`;
        if (body.mode === "preview") return ok({ success: true, message, phone, client_name: client.full_name || "Cliente", bm_name: bm, expiry: expiryText });
        if (kind === "restricted" && body.confirmed_restriction !== true) return err("Confirme que a restrição foi verificada", 400);
        if (body.expected_message !== message || body.expected_phone !== phone) return err("Dados alterados. Abra a prévia novamente antes de enviar.", 409);
