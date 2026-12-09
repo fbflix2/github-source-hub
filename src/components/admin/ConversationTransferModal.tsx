@@ -42,7 +42,7 @@ export function ConversationTransferModal({
   useEffect(() => {
     if (!open) return;
     setToDepartmentId(currentDepartmentId ?? "__keep__");
-    setToUserId(currentAssignee ?? "__keep__");
+    setToUserId(kind === "whatsapp" ? "__choose__" : currentAssignee ?? "__keep__");
     setNote("");
     setLoading(true);
     (async () => {
@@ -63,29 +63,25 @@ export function ConversationTransferModal({
       setMembers(profs);
       setLoading(false);
     })();
-  }, [open, currentAssignee, currentDepartmentId]);
+  }, [open, kind, currentAssignee, currentDepartmentId]);
 
-  const filteredByDept =
-    toDepartmentId === "__keep__" || toDepartmentId === "__any__"
-      ? members
-      : members.filter((m) => m.department_id === toDepartmentId);
-  // Fallback: if filtering by department yields no one, show all staff so
-  // the admin can still pick someone to transfer to.
-  const filteredMembers = kind === "whatsapp" ? filteredByDept : filteredByDept.length > 0 ? filteredByDept : members;
+  const finalDeptId = toDepartmentId === "__keep__" ? (currentDepartmentId ?? null) : toDepartmentId === "__any__" ? null : toDepartmentId;
+  const finalUserId = toUserId === "__keep__" ? (currentAssignee ?? null) : toUserId === "__none__" || toUserId === "__choose__" ? null : toUserId;
+  const filteredByDept = kind === "whatsapp"
+    ? members.filter(m => !!finalDeptId && m.department_id === finalDeptId)
+    : toDepartmentId === "__keep__" || toDepartmentId === "__any__" ? members : members.filter(m => m.department_id === toDepartmentId);
+  const filteredMembers = kind === "whatsapp" ? filteredByDept.filter(m => m.user_id !== currentAssignee || finalDeptId !== (currentDepartmentId ?? null)) : filteredByDept.length > 0 ? filteredByDept : members;
+  const currentMember = members.find(m => m.user_id === currentAssignee);
+  const currentDepartment = departments.find(d => d.id === currentDepartmentId);
+  const sameDestination = finalUserId === (currentAssignee ?? null) && finalDeptId === (currentDepartmentId ?? null);
+  const validDestination = kind !== "whatsapp" || (!!finalDeptId && toUserId !== "__choose__" && !sameDestination && (!finalUserId || filteredMembers.some(m => m.user_id === finalUserId)));
 
   const handleSubmit = async () => {
+    if (!validDestination || submitting || loading) return;
     setSubmitting(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error("Não autenticado");
-
-      const finalUserId = toUserId === "__keep__" ? (currentAssignee ?? null) : toUserId === "__none__" ? null : toUserId;
-      const finalDeptId =
-        toDepartmentId === "__keep__"
-          ? (currentDepartmentId ?? null)
-          : toDepartmentId === "__any__"
-            ? null
-            : toDepartmentId;
 
       if (kind === "whatsapp") {
         if (!conversationPhone || !finalDeptId) throw new Error("Selecione um departamento ativo");
@@ -151,9 +147,10 @@ export function ConversationTransferModal({
           </div>
         ) : (
           <div className="space-y-4">
+            {kind === "whatsapp" && <div className="rounded-lg border bg-muted/30 p-3 text-xs space-y-1"><p className="text-muted-foreground">Responsável atual</p><p className="font-medium">{currentMember?.full_name || (currentAssignee ? "Atendente atribuído" : "Sem atendente")} {currentDepartment ? `| ${currentDepartment.name}` : ""}</p></div>}
             <div>
               <label className="text-xs text-muted-foreground mb-1 block">Departamento</label>
-              <Select value={toDepartmentId} onValueChange={(v) => { setToDepartmentId(v); setToUserId(kind === "whatsapp" ? "__none__" : "__keep__"); }}>
+              <Select value={toDepartmentId} onValueChange={(v) => { setToDepartmentId(v); setToUserId(kind === "whatsapp" ? "__choose__" : "__keep__"); }}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__keep__">Manter atual</SelectItem>
@@ -166,12 +163,12 @@ export function ConversationTransferModal({
             </div>
 
             <div>
-              <label className="text-xs text-muted-foreground mb-1 block">Atendente</label>
+              <label className="text-xs text-muted-foreground mb-1 block">{kind === "whatsapp" ? "Novo atendente" : "Atendente"}</label>
               <Select value={toUserId} onValueChange={setToUserId}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="__keep__">Manter atual</SelectItem>
-                  <SelectItem value="__none__">Sem atribuição</SelectItem>
+                  {kind === "whatsapp" ? <SelectItem value="__choose__" disabled>Selecione o destino</SelectItem> : <SelectItem value="__keep__">Manter atual</SelectItem>}
+                  <SelectItem value="__none__" disabled={kind === "whatsapp" && !currentAssignee && finalDeptId === (currentDepartmentId ?? null)}>{kind === "whatsapp" ? "Fila do departamento (sem atendente)" : "Sem atribuição"}</SelectItem>
                   {filteredMembers.map((m) => (
                     <SelectItem key={m.user_id} value={m.user_id}>
                       {m.full_name || m.user_id.slice(0, 8)}
@@ -181,7 +178,7 @@ export function ConversationTransferModal({
               </Select>
               {filteredMembers.length === 0 && toDepartmentId !== "__keep__" && toDepartmentId !== "__any__" && (
                 <p className="text-[11px] text-amber-500 mt-1">
-                  Nenhum atendente neste departamento.
+                  Nenhum outro atendente disponível neste departamento.
                 </p>
               )}
             </div>
@@ -200,7 +197,7 @@ export function ConversationTransferModal({
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={submitting}>Cancelar</Button>
-          <Button onClick={handleSubmit} disabled={submitting || loading}>
+          <Button onClick={handleSubmit} disabled={submitting || loading || !validDestination}>
             {submitting && <Loader2 className="size-4 animate-spin mr-1" />}
             Transferir
           </Button>
