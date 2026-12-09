@@ -294,7 +294,7 @@ export default function AdminWhatsAppCRM() {
     if (!uid && !did) return null;
     const member = uid ? memberMap.get(uid) : undefined;
     const dept = did ? deptMap.get(did) : (member?.department_id ? deptMap.get(member.department_id) : undefined);
-    const name = member?.full_name?.trim();
+    const name = member?.full_name?.trim().split(/\s+/)[0];
     if (name && dept?.name) return `${name} | ${dept.name}`;
     if (name) return name;
     if (dept?.name) return dept.name;
@@ -465,12 +465,12 @@ export default function AdminWhatsAppCRM() {
 
   // Automatic signature follows the authenticated operator and department.
   const appendSignature = (text: string): string => {
-    const sig = operatorName && operatorDepartment ? `${operatorName} | ${operatorDepartment.name}` : "";
+    const sig = operatorName && operatorDepartment ? `*${operatorName.trim().split(/\s+/)[0]}* | ${operatorDepartment.name}` : "";
     if (!sig) return text;
     // Identify the operator on every text reply, including after transfers.
     const trimmedText = text.trimStart();
     // Avoid double-prepending if user kept it in the draft
-    if (trimmedText.startsWith(sig)) return text;
+    if (trimmedText === sig || trimmedText.startsWith(sig + "\n\n")) return text;
     return `${sig}\n\n${trimmedText}`;
   };
 
@@ -1127,8 +1127,8 @@ export default function AdminWhatsAppCRM() {
                         ? { background: "linear-gradient(180deg,#2A2D33 0%,#1E2025 100%)" }
                         : { background: "#1E2025" }}>
                         {m.from_me && formatSender(m.sender_user_id, m.sender_department_id) && (
-                          <div className="text-[10px] font-semibold text-white/75 mb-1 leading-tight tracking-wide uppercase">
-                            {formatSender(m.sender_user_id, m.sender_department_id)}
+                          <div className="text-[10px] text-white/75 mb-1 leading-tight tracking-wide">
+                            {(() => { const label = formatSender(m.sender_user_id, m.sender_department_id) || ""; const [name, ...department] = label.split(" | "); return <><strong>{name}</strong>{department.length > 0 ? ` | ${department.join(" | ")}` : ""}</>; })()}
                           </div>
                         )}
                         {m.media_url && m.message_type === "image" && (
@@ -1189,7 +1189,7 @@ export default function AdminWhatsAppCRM() {
                   <div className="flex items-center gap-1.5 min-w-0">
                     <PenLine className="size-3 shrink-0" />
                     <span className="shrink-0">Assinatura:</span>
-                    <span className="truncate text-zinc-300 font-medium">{operatorName && operatorDepartment ? `${operatorName} | ${operatorDepartment.name}` : "não configurada"}</span>
+                    <span className="truncate text-zinc-300">{operatorName && operatorDepartment ? <><strong>{operatorName.trim().split(/\s+/)[0]}</strong> | {operatorDepartment.name}</> : "não configurada"}</span>
                   </div>
                   <span className="text-zinc-500">Automática</span>
                 </div>
