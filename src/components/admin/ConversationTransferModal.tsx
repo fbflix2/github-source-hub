@@ -7,6 +7,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Loader2, ArrowRightLeft } from "lucide-react";
 
+const FBFLIX_ADMIN_ID = "51d84540-066d-4f6d-b06b-a4c6156474c3";
+const ADMIN_DESTINATION = "__fbflix_admin__";
+
 type Department = { id: string; name: string };
 type Member = { user_id: string; full_name: string | null; department_id: string | null };
 
@@ -33,6 +36,7 @@ export function ConversationTransferModal({
 }: Props) {
   const [departments, setDepartments] = useState<Department[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
+  const [adminAvailable,setAdminAvailable] = useState(false);
   const [toDepartmentId, setToDepartmentId] = useState<string>("__keep__");
   const [toUserId, setToUserId] = useState<string>("__keep__");
   const [note, setNote] = useState("");
@@ -48,7 +52,7 @@ export function ConversationTransferModal({
     (async () => {
       const [{ data: deps }, { data: roles }] = await Promise.all([
         supabase.from("departments" as any).select("id, name").eq("active", true).order("sort_order"),
-        supabase.from("user_roles").select("user_id").in("role", ["admin", "moderator"]),
+        supabase.from("user_roles").select("user_id,role").in("role", ["admin", "moderator"]),
       ]);
       const userIds = Array.from(new Set((roles ?? []).map((r: any) => r.user_id)));
       let profs: any[] = [];
@@ -61,11 +65,12 @@ export function ConversationTransferModal({
       }
       setDepartments((deps as any) ?? []);
       setMembers(profs);
+      setAdminAvailable((roles ?? []).some((r:any) => r.user_id === FBFLIX_ADMIN_ID && r.role === "admin") && profs.some(p => p.user_id === FBFLIX_ADMIN_ID && !p.department_id));
       setLoading(false);
     })();
   }, [open, kind, currentAssignee, currentDepartmentId]);
 
-  const finalDeptId = toDepartmentId === "__keep__" ? (currentDepartmentId ?? null) : toDepartmentId === "__any__" ? null : toDepartmentId;
+  const finalDeptId = toDepartmentId === "__keep__" ? (currentDepartmentId ?? null) : (toDepartmentId === "__any__" || toDepartmentId === ADMIN_DESTINATION) ? null : toDepartmentId;
   const finalUserId = toUserId === "__keep__" ? (currentAssignee ?? null) : toUserId === "__none__" || toUserId === "__choose__" ? null : toUserId;
   const filteredByDept = kind === "whatsapp"
     ? members.filter(m => !!finalDeptId && m.department_id === finalDeptId)
@@ -74,7 +79,8 @@ export function ConversationTransferModal({
   const currentMember = members.find(m => m.user_id === currentAssignee);
   const currentDepartment = departments.find(d => d.id === currentDepartmentId);
   const sameDestination = finalUserId === (currentAssignee ?? null) && finalDeptId === (currentDepartmentId ?? null);
-  const validDestination = kind !== "whatsapp" || (!!finalDeptId && toUserId !== "__choose__" && !sameDestination && (!finalUserId || filteredMembers.some(m => m.user_id === finalUserId)));
+  const adminTarget = kind === "whatsapp" && toDepartmentId === ADMIN_DESTINATION && adminAvailable && finalUserId === FBFLIX_ADMIN_ID;
+  const validDestination = kind !== "whatsapp" || (!sameDestination && (adminTarget || (!!finalDeptId && toUserId !== "__choose__" && (!finalUserId || filteredMembers.some(m => m.user_id === finalUserId)))));
 
   const handleSubmit = async () => {
     if (!validDestination || submitting || loading) return;
@@ -84,7 +90,7 @@ export function ConversationTransferModal({
       if (!user) throw new Error("Não autenticado");
 
       if (kind === "whatsapp") {
-        if (!conversationPhone || !finalDeptId) throw new Error("Selecione um departamento ativo");
+        if (!conversationPhone || (!finalDeptId && !adminTarget)) throw new Error("Selecione um destino válido");
         const { error } = await supabase.rpc("crm_wa_transfer" as any, { p_phone: conversationPhone, p_department: finalDeptId, p_user: finalUserId, p_note: note.trim(), p_expected_user: currentAssignee ?? null, p_expected_department: currentDepartmentId ?? null });
         if (error) throw error;
         toast.success("Atendimento transferido");
@@ -150,11 +156,12 @@ export function ConversationTransferModal({
             {kind === "whatsapp" && <div className="rounded-lg border bg-muted/30 p-3 text-xs space-y-1"><p className="text-muted-foreground">Responsável atual</p><p className="font-medium">{currentMember?.full_name || (currentAssignee ? "Atendente atribuído" : "Sem atendente")} {currentDepartment ? `| ${currentDepartment.name}` : ""}</p></div>}
             <div>
               <label className="text-xs text-muted-foreground mb-1 block">Departamento</label>
-              <Select value={toDepartmentId} onValueChange={(v) => { setToDepartmentId(v); setToUserId(kind === "whatsapp" ? "__choose__" : "__keep__"); }}>
+              <Select value={toDepartmentId} onValueChange={(v) => { setToDepartmentId(v); setToUserId(v === ADMIN_DESTINATION ? FBFLIX_ADMIN_ID : kind === "whatsapp" ? "__choose__" : "__keep__"); }}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__keep__">Manter atual</SelectItem>
                   {kind !== "whatsapp" && <SelectItem value="__any__">Sem departamento</SelectItem>}
+                  {kind === "whatsapp" && adminAvailable && <SelectItem value={ADMIN_DESTINATION}>Fabrício | Fbflix (Administrador)</SelectItem>}
                   {departments.map((d) => (
                     <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>
                   ))}
@@ -164,9 +171,10 @@ export function ConversationTransferModal({
 
             <div>
               <label className="text-xs text-muted-foreground mb-1 block">{kind === "whatsapp" ? "Novo atendente" : "Atendente"}</label>
-              <Select value={toUserId} onValueChange={setToUserId}>
+              <Select value={toUserId} onValueChange={setToUserId} disabled={toDepartmentId === ADMIN_DESTINATION}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
+                  {toDepartmentId === ADMIN_DESTINATION && <SelectItem value={FBFLIX_ADMIN_ID}>Fabrício | Fbflix</SelectItem>}
                   {kind === "whatsapp" ? <SelectItem value="__choose__" disabled>Selecione o destino</SelectItem> : <SelectItem value="__keep__">Manter atual</SelectItem>}
                   <SelectItem value="__none__" disabled={kind === "whatsapp" && !currentAssignee && finalDeptId === (currentDepartmentId ?? null)}>{kind === "whatsapp" ? "Fila do departamento (sem atendente)" : "Sem atribuição"}</SelectItem>
                   {filteredMembers.map((m) => (
@@ -176,7 +184,7 @@ export function ConversationTransferModal({
                   ))}
                 </SelectContent>
               </Select>
-              {filteredMembers.length === 0 && toDepartmentId !== "__keep__" && toDepartmentId !== "__any__" && (
+              {filteredMembers.length === 0 && toDepartmentId !== ADMIN_DESTINATION && toDepartmentId !== "__keep__" && toDepartmentId !== "__any__" && (
                 <p className="text-[11px] text-amber-500 mt-1">
                   Nenhum outro atendente disponível neste departamento.
                 </p>
