@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { Search, Download, ChevronLeft, ChevronRight, Eye, Receipt, TrendingUp, TrendingDown, QrCode, CreditCard, Wallet, Calendar, Loader2 } from "lucide-react";
 import { useProxyRevenue } from "@/hooks/useProxyRevenue";
 import { Input } from "@/components/ui/input";
@@ -92,6 +93,8 @@ const maskCpf = (cpf: string | null) => {
 const ITEMS_PER_PAGE = 10;
 
 export default function AdminPagamentos() {
+  const {role} = useAdminAuth();
+  const canViewFinance = role === "admin";
   const [payments, setPayments] = useState<Payment[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
@@ -199,7 +202,8 @@ export default function AdminPagamentos() {
 
       {/* Stats Cards */}
       <div className="grid grid-cols-1 gap-6 md:grid-cols-4">
-        <div className="glass-panel relative overflow-hidden rounded-2xl p-6 transition-transform hover:-translate-y-1">
+        {canViewFinance && (<>
+<div className="glass-panel relative overflow-hidden rounded-2xl p-6 transition-transform hover:-translate-y-1">
           <div className="absolute -right-4 -top-4 rounded-full bg-primary/10 p-8 blur-2xl"></div>
           <div className="relative z-10 flex flex-col gap-1">
             <p className="text-sm font-medium text-gray-400">Total Processado</p>
@@ -214,7 +218,7 @@ export default function AdminPagamentos() {
             <h2 className="text-3xl font-bold text-emerald-400">{formatCurrency(totalReceived)}</h2>
           </div>
         </div>
-
+</>)}
         <div className="glass-panel relative overflow-hidden rounded-2xl p-6 transition-transform hover:-translate-y-1">
           <div className="absolute -right-4 -top-4 rounded-full bg-green-500/5 p-8 blur-2xl"></div>
           <div className="relative z-10 flex flex-col gap-1">
