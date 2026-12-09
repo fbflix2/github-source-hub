@@ -231,25 +231,9 @@ export default function Orders() {
       const parentStockItems = (allStockItems || []).filter((s: any) => !s.parent_id).sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))||a.id.localeCompare(b.id));
       const childStockItems = (allStockItems || []).filter((s: any) => !!s.parent_id);
 
-      // Also fetch children by parent_id if not already found via order_item_id
-      const comboParentIds = parentStockItems
-        .filter((s: any) => s.type === 'combo')
-        .map((s: any) => s.id);
-      
-      let extraChildren: any[] = [];
-      if (comboParentIds.length > 0) {
-        const existingChildParentIds = new Set(childStockItems.map((c: any) => c.parent_id));
-        const missingParentIds = comboParentIds.filter((id: string) => !existingChildParentIds.has(id));
-        if (missingParentIds.length > 0) {
-          const { data: extra } = await supabase
-            .from("stock_items")
-            .select("id, parent_id, name, identification, identification_link, order_item_id, type")
-            .in("parent_id", missingParentIds);
-          extraChildren = extra || [];
-        }
-      }
-
-      const allChildren = [...childStockItems, ...extraChildren];
+      // Only include children allocated to this exact order item and parent.
+      const orderByParent = new Map(parentStockItems.map(p => [p.id,p.order_item_id]));
+      const allChildren = childStockItems.filter(c => orderByParent.has(c.parent_id!) && orderByParent.get(c.parent_id!) === c.order_item_id);
 
       const blockedItemIds = new Set(
         parentStockItems
