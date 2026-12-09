@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { ImageIcon } from "lucide-react";
 import {
   Building2, CircleUser, PackageOpen, FolderOpen, ArrowLeft, Link, FileText, Info,
@@ -56,10 +56,10 @@ const emptyCombo = (): ComboData => ({
   profiles: [emptyProfile(), emptyProfile(), emptyProfile()],
 });
 
-const COMBO_DRAFT_KEY = "combo_form_draft_v2";
-
 export default function ComboForm({ folder, onBack, onSaved }: { folder: Folder; onBack: () => void; onSaved: () => void }) {
+  const COMBO_DRAFT_KEY = `combo_form_draft_v3:${folder.id}`;
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const [hasDraft, setHasDraft] = useState(false);
   const [categories, setCategories] = useState<{ id: string; name: string }[]>([]);
@@ -147,23 +147,38 @@ export default function ComboForm({ folder, onBack, onSaved }: { folder: Folder;
   };
 
   const handleSave = async () => {
+    if (savingRef.current) return;
     if (!formData.nomeCombo.trim()) { toast.error("Dê um nome ao combo"); return; }
     const isBmMode = formData.childType === "bm";
-    const filledProfiles = formData.profiles.filter(p => p.linkPerfil || p.idPerfil || p.emailAcesso);
-    const filledBms = formData.bms.filter(b => b.linkBM.trim() || b.nomeBM.trim());
+    const profileDefaults = emptyProfile();
+    const profileHasData = (p: ProfileData) => Object.entries(p).some(([key, value]) => typeof value === "string" && value.trim() !== "" && value !== profileDefaults[key as keyof ProfileData]);
+    const filledProfiles = formData.profiles.filter(profileHasData);
+    const filledBms = formData.bms.filter(b => Object.values(b).some(value => value.trim()));
     if (isBmMode) {
       if (filledBms.length === 0) { toast.error("Adicione pelo menos 1 BM com nome e link"); return; }
       const invalid = filledBms.find(b => !b.nomeBM.trim() || !b.linkBM.trim());
       if (invalid) { toast.error("Cada BM precisa de nome e link"); return; }
     } else {
       if (filledProfiles.length === 0) { toast.error("Adicione pelo menos 1 perfil com dados"); return; }
+      const invalid = formData.profiles.findIndex(p => profileHasData(p) && ![p.linkPerfil, p.idPerfil, p.emailAcesso].some(value => value.trim()));
+      if (invalid >= 0) { toast.error(`Perfil ${invalid + 1}: preencha a identificação antes de salvar.`); return; }
     }
-
+    // Reject repeated explicit item identities instead of silently making duplicate rows.
+    const seen = new Set<string>();
+    const identities = isBmMode ? filledBms.map(b => [b.linkBM.trim()]) : filledProfiles.map(p => [p.idPerfil.trim(), p.linkPerfil.trim()]);
+    for (const keys of identities) {
+      const unique = [...new Set(keys.filter(Boolean))];
+      if (unique.some(key => seen.has(key))) { toast.error("Há itens com identificação repetida. Confira os blocos do combo."); return; }
+      unique.forEach(key => seen.add(key));
+    }
+    savingRef.current = true;
     setSaving(true);
     try {
       // 1. Create parent combo item
       const childCount = isBmMode ? filledBms.length : filledProfiles.length;
+      const parentId = crypto.randomUUID();
       const comboInsert: any = {
+        id: parentId,
         name: formData.nomeCombo,
         type: "combo",
         status: "aguardando",
@@ -181,15 +196,6 @@ export default function ComboForm({ folder, onBack, onSaved }: { folder: Folder;
           childType: isBmMode ? "bm" : "perfil",
         },
       };
-
-      const { data: parentData, error: parentError } = await supabase
-        .from("stock_items")
-        .insert(comboInsert)
-        .select("id")
-        .single();
-
-      if (parentError) throw parentError;
-      const parentId = parentData.id;
 
       // 2. Create child items linked to parent
       const childInserts = isBmMode
@@ -238,8 +244,11 @@ export default function ComboForm({ folder, onBack, onSaved }: { folder: Folder;
         },
       }));
 
-      const { error: childError } = await supabase.from("stock_items").insert(childInserts as any);
-      if (childError) throw childError;
+      // One SQL statement: parent and children either all persist or all roll back.
+      // Use the same columns on every row so PostgREST can insert the batch.
+      const rows = [comboInsert, ...childInserts].map(row => ({ id: row.id || crypto.randomUUID(), name: row.name, type: row.type, status: row.status, folder: row.folder, parent_id: row.parent_id ?? null, identification: row.identification ?? null, identification_link: row.identification_link ?? null, data: row.data }));
+      const { error: batchError } = await supabase.from("stock_items").insert(rows as any);
+      if (batchError) throw batchError;
 
       localStorage.removeItem(COMBO_DRAFT_KEY);
       setHasDraft(false);
@@ -249,6 +258,7 @@ export default function ComboForm({ folder, onBack, onSaved }: { folder: Folder;
     } catch (err: any) {
       toast.error("Erro ao salvar: " + err.message);
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
