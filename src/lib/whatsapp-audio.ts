@@ -70,9 +70,11 @@ export async function whatsappAudio(blob: Blob): Promise<{file: Blob; ext: strin
   const serial=crypto.getRandomValues(new Uint32Array(1))[0];
   const pages=[oggPage(header,serial,0,0,2),oggPage(tags,serial,1,0,0)];
   const finalGranule=frames+preSkip;
-  for(let i=0;i<packets.length;i++){
+  const requiredPackets=Math.ceil(finalGranule/960);
+  if (packets.length<requiredPackets) throw new Error("Gravação incompleta após conversão.");
+  for(let i=0;i<requiredPackets;i++){
     const end=Math.min((i+1)*960,finalGranule);
-    pages.push(oggPage(packets[i],serial,i+2,end,i===packets.length-1?4:0));
+    pages.push(oggPage(packets[i],serial,i+2,end,i===requiredPackets-1?4:0));
   }
   return {file:new Blob(pages.map(p=>p.buffer as ArrayBuffer),{type:"audio/ogg"}),ext:"ogg"};
 }
