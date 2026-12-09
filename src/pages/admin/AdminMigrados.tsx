@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
 import {
   Loader2, Plus, Upload, Search, RefreshCw, Clock, CheckCircle2,
-  UserCheck, UserPlus, Trash2, Key, Link2, Mail, Users, AlertCircle,
+  UserCheck, Link2, Mail, Users, AlertCircle,
   Phone, Copy, MessageCircle,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -18,7 +18,6 @@ import {
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
-import MigrationStatsCards from "@/components/admin/migration/MigrationStatsCards";
 
 interface EnrichedUser {
   id: string;
@@ -65,14 +64,11 @@ const formatDate = (d: string | null) => {
   });
 };
 
-const MIGRATION_LINK = "https://fbflix.com.br/migrar";
 const PLATFORM_URL = "https://fbflix.com.br/auth";
-
-function buildMigrationMessage(email: string, fullName: string | null) {
-  const firstName = fullName ? fullName.split(" ")[0] : "";
-  return `Olá${firstName ? ` ${firstName}` : ""}! 🎉\n\nAtualizamos nossa plataforma\nSua conta na nova Fbflix está pronta.\n\n🔗 Acesse: ${PLATFORM_URL}\n📧 Email: ${email}\n🔑 Senha: mudar@123\n\n⚠️ Essa é uma senha de acesso único. Após o login, você será solicitado a criar uma nova senha.\n\nQualquer dúvida, estamos à disposição!`;
+function buildContactMessage(fullName: string | null) {
+  const name = fullName?.trim().split(/\s+/)[0];
+  return `Olá${name ? ", " + name : ""}! Aqui é a equipe FBFLIX. Atualizamos nossa plataforma e queremos ajudar você a retomar o acesso. Podemos orientar você na reativação da sua conta? Acesse: ${PLATFORM_URL}`;
 }
-
 export default function AdminMigrados() {
   const [data, setData] = useState<MigrationData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -88,7 +84,7 @@ export default function AdminMigrados() {
   const [importText, setImportText] = useState("");
   const [importLoading, setImportLoading] = useState(false);
 
-  const [actionId, setActionId] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   useEffect(() => { fetchData(); }, []);
 
@@ -123,15 +119,11 @@ export default function AdminMigrados() {
   async function fetchData() {
     setLoading(true);
     try {
-      // Backfill first_login_at for clients with orders (idempotent, runs once per load)
-      await supabase.functions.invoke("migration-login", {
-        body: { action: "backfill-first-login" },
-      }).catch(() => {}); // silent — best effort
-
-      const { data: result, error } = await supabase.functions.invoke("migration-login", {
-        body: { action: "migration-stats" },
-      });
-      console.log("migration-stats response:", { result, error });
+      const {data:{user}}=await supabase.auth.getUser();
+      if (!user) throw new Error("Sessão obrigatória");
+      const {data:adminRole}=await supabase.rpc("has_role",{_user_id:user.id,_role:"admin"});
+      setIsAdmin(adminRole===true);
+      const {data:result,error}=await supabase.rpc("staff_migration_contacts" as any);
       if (error) throw error;
       if (result?.error) throw new Error(result.error);
       setData({
@@ -223,47 +215,12 @@ export default function AdminMigrados() {
     } finally { setImportLoading(false); }
   }
 
-   async function handleGenerateCredentials(email: string, id: string, fullName: string | null) {
-    setActionId(id);
-    try {
-      const { data: result, error } = await supabase.functions.invoke("migration-login", {
-        body: { action: "generate-credentials", email },
-      });
-      if (error) throw error;
-      if (result?.error) throw new Error(result.error);
-      
-      const msg = buildMigrationMessage(email, fullName);
-      await navigator.clipboard.writeText(msg);
-      
-      const actionLabel = result.action === "created" ? "Conta criada" : "Credenciais geradas";
-      toast.success(`${actionLabel}! Mensagem copiada para área de transferência 📋`);
-      fetchData();
-    } catch (err: any) {
-      toast.error(err.message || "Erro ao gerar credenciais");
-    } finally { setActionId(null); }
-  }
-
   async function handleToggleContacted(trackingId: string | null, email: string, current: boolean) {
     try {
-      let finalTrackingId = trackingId;
-      
-      if (!finalTrackingId) {
-        // Create tracking entry for users not yet in migration_tracking
-        const { data: inserted, error: insertErr } = await supabase
-          .from("migration_tracking")
-          .upsert({ email: email.toLowerCase(), status: "pending", contacted: !current }, { onConflict: "email" })
-          .select("id")
-          .single();
-        if (insertErr) throw insertErr;
-        finalTrackingId = inserted.id;
-      } else {
-        const { error } = await supabase
-          .from("migration_tracking")
-          .update({ contacted: !current })
-          .eq("id", finalTrackingId);
-        if (error) throw error;
-      }
-
+      if (!trackingId) throw new Error("Registro não localizado na base de migração");
+      const {error}=await supabase.rpc("staff_migration_mark_contacted" as any,{p_id:trackingId,p_contacted:!current});
+      if(error) throw error;
+      const finalTrackingId=trackingId;
       const tid = finalTrackingId;
       setData((prev) => {
         if (!prev) return prev;
@@ -284,8 +241,8 @@ export default function AdminMigrados() {
   }
 
   function copyLink() {
-    navigator.clipboard.writeText(MIGRATION_LINK);
-    toast.success("Link de migração copiado!");
+    navigator.clipboard.writeText(PLATFORM_URL);
+    toast.success("Link de acesso copiado!");
   }
 
   if (loading) {
@@ -306,7 +263,7 @@ export default function AdminMigrados() {
             Migração de Clientes
           </h1>
           <p className="text-base font-light text-muted-foreground">
-            Controle completo de migração da plataforma antiga.
+            Acompanhamento da base de migração cadastrada. A geração de credenciais permanece suspensa por segurança.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={fetchData} disabled={loading}>
@@ -315,8 +272,8 @@ export default function AdminMigrados() {
         </Button>
       </div>
 
-      {/* Stats */}
-      {data && <MigrationStatsCards stats={data.stats} />}
+      {data && <p className="text-sm text-muted-foreground">Base rastreada: {data.stats.total_users} clientes. Os indicadores se referem somente a esta lista; cadastros diretos não estão disponíveis nesta consulta.</p>}
+      {!data && <p role="alert" className="text-sm text-destructive">Não foi possível consultar a base. Confira sua permissão ou tente atualizar.</p>}
 
       {/* Tabs */}
       <Tabs value={tab} onValueChange={setTab}>
@@ -331,9 +288,7 @@ export default function AdminMigrados() {
             <TabsTrigger value="complete" className="gap-1">
               <UserCheck className="size-3.5" /> Perfil Completo ({counts.complete})
             </TabsTrigger>
-            <TabsTrigger value="direct" className="gap-1">
-              <UserPlus className="size-3.5" /> Cadastros Diretos ({counts.direct})
-            </TabsTrigger>
+
           </TabsList>
           <div className="flex items-center gap-2">
             <div className="relative">
@@ -345,12 +300,12 @@ export default function AdminMigrados() {
                 className="pl-9 w-56"
               />
             </div>
-            <Button size="sm" variant="outline" onClick={() => setShowAdd(true)}>
+            {isAdmin && <><Button size="sm" variant="outline" onClick={() => setShowAdd(true)}>
               <Plus className="size-4 mr-1" /> Adicionar
             </Button>
             <Button size="sm" variant="outline" onClick={() => setShowImport(true)}>
               <Upload className="size-4 mr-1" /> Importar
-            </Button>
+            </Button></>}
           </div>
         </div>
 
@@ -371,7 +326,9 @@ export default function AdminMigrados() {
              <TableBody className="divide-y divide-border text-sm">
                {filtered.map((e) => {
                  const phone = e.profile_data?.phone || null;
-                 const whatsappUrl = phone ? `https://wa.me/${phone.replace(/\D/g, "")}` : null;
+                 const digits = phone?.replace(/\D/g, "") || "";
+                 const normalizedPhone = digits.length === 10 || digits.length === 11 ? "55" + digits : digits;
+                 const whatsappUrl = /^[1-9]\d{9,14}$/.test(normalizedPhone) ? `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(buildContactMessage(e.full_name))}` : null;
                  return (
                   <TableRow key={e.id} className="transition-colors hover:bg-muted/30">
                     <TableCell className="px-3 py-3 text-center">
@@ -384,7 +341,7 @@ export default function AdminMigrados() {
                     <TableCell className={`px-3 py-3 font-mono text-xs max-w-[200px] truncate ${e.contacted ? "text-muted-foreground" : "text-foreground"}`}>{e.email}</TableCell>
                     <TableCell className={`px-3 py-3 font-medium text-sm max-w-[150px] truncate ${e.contacted ? "text-muted-foreground" : "text-foreground"}`}>{e.full_name || "—"}</TableCell>
                     <TableCell className="px-3 py-3">
-                      {phone ? (
+                      {phone && whatsappUrl ? (
                         <div className="flex items-center gap-1">
                           <a
                             href={whatsappUrl!}
@@ -422,16 +379,7 @@ export default function AdminMigrados() {
                         const credentialsSent = !!e.migrated_at;
                         return (
                           <div className="flex items-center justify-end gap-1">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className={`h-7 px-2 text-xs ${credentialsSent ? "text-muted-foreground border-border/50 opacity-40 hover:opacity-100 hover:bg-muted/30" : "text-blue-400 border-blue-500/30 hover:bg-blue-500/10"}`}
-                              disabled={actionId === e.id}
-                              onClick={() => handleGenerateCredentials(e.email, e.id, e.full_name)}
-                            >
-                              {actionId === e.id ? <Loader2 className="size-3 animate-spin" /> : <Key className="size-3" />}
-                              <span className="ml-1">Credenciais</span>
-                            </Button>
+                            {whatsappUrl && <Button size="sm" variant="outline" className="h-7 px-2 text-xs text-emerald-400 border-emerald-500/30" asChild><a href={whatsappUrl} target="_blank" rel="noopener noreferrer"><MessageCircle className="size-3 mr-1"/> WhatsApp</a></Button>}
                             <Button
                               size="sm"
                               variant="outline"
@@ -439,7 +387,7 @@ export default function AdminMigrados() {
                               onClick={copyLink}
                             >
                               <Link2 className="size-3" />
-                              <span className="ml-1">Link</span>
+                              <span className="ml-1">Link de acesso</span>
                             </Button>
                           </div>
                         );
