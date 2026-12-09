@@ -1,4 +1,5 @@
 import { NavLink, useLocation } from "react-router-dom";
+import { useAdminAuth } from "@/hooks/useAdminAuth";
 
 const navItems = [
   { title: "Home", path: "/admin", icon: "grid_view", exact: true },
@@ -9,11 +10,12 @@ const navItems = [
 
 export function AdminMobileBottomNav() {
   const location = useLocation();
+  const {role,loading} = useAdminAuth();
 
   return (
     <nav className="fixed bottom-0 left-0 right-0 z-50 px-8 py-3" style={{ backgroundColor: 'rgba(0,0,0,0.9)', backdropFilter: 'blur(40px)', WebkitBackdropFilter: 'blur(40px)', borderTop: '1px solid rgba(255,255,255,0.05)' }}>
       <div className="flex items-center justify-between max-w-md mx-auto h-12">
-        {navItems.map((item) => {
+        {navItems.map(item => item.path === "/admin" && role !== "admin" ? {...item, title:"Equipe",path:"/admin/chat",icon:"chat"} : item).filter(() => !loading).map((item) => {
           const isActive = item.exact
             ? location.pathname === item.path
             : location.pathname.startsWith(item.path);
