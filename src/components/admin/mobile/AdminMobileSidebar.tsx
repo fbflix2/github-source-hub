@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useAdminAuth } from "@/hooks/useAdminAuth";
+import { isAdminFinancialPath } from "@/lib/admin-permissions";
 import { supabase } from "@/integrations/supabase/client";
 import logoFbflix from "@/assets/logo-fbflix.webp";
 
@@ -54,6 +56,7 @@ interface Props {
 
 export function AdminMobileSidebar({ open, onClose }: Props) {
   const location = useLocation();
+  const {role,loading} = useAdminAuth();
 
   // Close on route change
   useEffect(() => {
@@ -84,7 +87,7 @@ export function AdminMobileSidebar({ open, onClose }: Props) {
 
         {/* Nav Items */}
         <nav className="flex-1 overflow-y-auto px-2 py-3 space-y-0.5">
-          {allMenuItems.map((item) => {
+          {allMenuItems.filter(item => !loading && (role === "admin" || !isAdminFinancialPath(item.path))).map((item) => {
             const isActive = location.pathname === item.path ||
               (item.path !== "/admin" && location.pathname.startsWith(item.path));
             return (
