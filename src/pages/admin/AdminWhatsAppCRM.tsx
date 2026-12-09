@@ -51,6 +51,8 @@ type Message = {
   created_at: string;
   sender_user_id?: string | null;
   sender_department_id?: string | null;
+  wapi_message_id?: string | null;
+  edited_at?: string | null;
 };
 
 type TeamMember = { user_id: string; full_name: string | null };
@@ -67,6 +69,10 @@ export default function AdminWhatsAppCRM() {
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [editingMessage, setEditingMessage] = useState<Message | null>(null);
+  const [editText, setEditText] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
+  const editBusy = useRef(false);
   const [statusFilter, setStatusFilter] = useState<"open" | "resolved" | "all">("open");
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [newQrShortcut, setNewQrShortcut] = useState("");
@@ -194,7 +200,7 @@ export default function AdminWhatsAppCRM() {
       if (!selectedPhone || !mayOpenThread) return [];
       const { data, error } = await supabase
         .from("whatsapp_messages")
-        .select("id, phone, direction, from_me, body, message_type, media_url, status, created_at, sender_user_id, sender_department_id")
+        .select("id, phone, direction, from_me, body, message_type, media_url, status, created_at, sender_user_id, sender_department_id, wapi_message_id, edited_at" as any)
         .eq("phone", selectedPhone)
         .order("created_at", { ascending: false }).order("id", { ascending: false })
         .limit(500);
@@ -420,6 +426,24 @@ export default function AdminWhatsAppCRM() {
   const operatorDepartment = myDeptId ? deptMap.get(myDeptId) : undefined;
   const signatureDepartment = isAdmin && me === FBFLIX_SIGNATURE_ADMIN_ID ? "Fbflix" : operatorDepartment?.name;
   const canSend = !!(operatorReady && me && myDeptId && selectedConvo?.assigned_to === me && selectedConvo?.department_id === myDeptId && !selectedConvo?.crm_transfer_pending);
+  const mayEditMessage = (m: Message) => mayOpenThread && m.from_me && m.direction === "out" && m.message_type === "text" && !!m.wapi_message_id && !!m.body && ["sent","delivered","read"].includes(m.status || "") && Date.now()-Date.parse(m.created_at)<15*60*1000 && (isAdmin || (canSend && m.sender_user_id === me));
+  const saveMessageEdit = async () => {
+    if (!editingMessage || !mayEditMessage(editingMessage) || !editText.trim() || editText.trim()===editingMessage.body || editBusy.current) return;
+    editBusy.current=true; setEditSaving(true);
+    try {
+      const {data,error}=await supabase.functions.invoke("wapi-send",{body:{action:"crm-edit-message",message_id:editingMessage.id,expected_body:editingMessage.body,text:editText.trim()}});
+      if (error) {
+        let detail=error.message;
+        try { const info=await (error as any).context?.json(); if (info?.error) detail=info.error; } catch {}
+        throw new Error(detail);
+      }
+      if (!data?.success) throw new Error(data?.error || "Edição não confirmada");
+      toast.success("Mensagem editada no WhatsApp");
+      setEditingMessage(null); setEditText("");
+      await Promise.all([refetchMessages(),refetchConvos()]);
+    } catch(e:any) { toast.error(e.message || "Não foi possível editar"); }
+    finally { editBusy.current=false; setEditSaving(false); }
+  };
   const handleClaim = async () => {
     if (!operatorReady || !selectedPhone || claiming) return;
     setClaiming(true);
@@ -757,6 +781,14 @@ export default function AdminWhatsAppCRM() {
         .crm-scroll::-webkit-scrollbar-track { background: transparent; }
       `}</style>
 
+      <Dialog open={!!editingMessage && mayOpenThread && editingMessage.phone===selectedPhone} onOpenChange={open=>{if(!open&&!editSaving){setEditingMessage(null);setEditText("");}}}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader><DialogTitle>Editar mensagem enviada</DialogTitle></DialogHeader>
+          <p className="text-xs text-muted-foreground">A alteração será aplicada também no WhatsApp do cliente, dentro do prazo permitido. Confira o texto antes de salvar.</p>
+          <Textarea rows={6} value={editText} maxLength={4096} disabled={editSaving} onChange={e=>setEditText(e.target.value)} />
+          <DialogFooter><Button variant="outline" disabled={editSaving} onClick={()=>setEditingMessage(null)}>Cancelar</Button><Button disabled={editSaving||!editText.trim()||editText.trim()===editingMessage?.body||!editingMessage||!mayEditMessage(editingMessage)} onClick={saveMessageEdit}>{editSaving?<Loader2 className="size-4 animate-spin mr-1"/>:null} Salvar alteração</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog open={!operatorReady} onOpenChange={() => {}}>
         <DialogContent className="max-w-sm" onEscapeKeyDown={e => e.preventDefault()} onPointerDownOutside={e => e.preventDefault()}>
           <DialogHeader><DialogTitle>Entrada do operador</DialogTitle></DialogHeader>
@@ -1171,6 +1203,8 @@ export default function AdminWhatsAppCRM() {
                           <div className="whitespace-pre-wrap break-words">{m.body || "(vazio)"}</div>
                         )}
                         <div className={`flex items-center justify-end gap-1 mt-1 ${m.from_me ? "text-white/75" : "text-zinc-500"}`}>
+                          {mayEditMessage(m) && <button type="button" className="inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-white/10 text-[10px]" title="Editar mensagem" onClick={()=>{setEditingMessage(m);setEditText(m.body || "");}}><PenLine className="size-3"/> Editar</button>}
+                          {m.edited_at && <span className="text-[9.5px]">Editada</span>}
                           <span className="text-[9.5px] tabular-nums">
                             {new Date(m.created_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
                           </span>
