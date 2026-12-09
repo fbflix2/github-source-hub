@@ -89,24 +89,24 @@ Deno.serve(async (req) => {
      return { ...result, url };
    }
  
-  async function wapiSendText(phone: string, message: string, simulate = true) {
+  async function wapiSendText(phone: string, message: string, simulate = true, replyId?: string) {
     if (simulate) {
       await wapiSendPresence(phone, "composing");
       await new Promise(r => setTimeout(r, 1000 + Math.random() * 1000));
     }
-    return wapiRequest("/message/send-text", { phone, message });
+    return wapiRequest("/message/send-text", { phone, message, ...(replyId ? {messageId:replyId} : {}) });
   }
 
   async function wapiSendImage(phone: string, imageUrl: string, caption?: string) {
     return wapiRequest("/message/send-image", { phone, image: imageUrl, caption: caption || "" });
   }
 
-  async function wapiSendAudio(phone: string, audioUrl: string, ptt = true, simulate = true) {
+  async function wapiSendAudio(phone: string, audioUrl: string, ptt = true, simulate = true, replyId?: string) {
     if (simulate) {
       await wapiSendPresence(phone, "recording");
       await new Promise(r => setTimeout(r, 3000 + Math.random() * 2000));
     }
-    return wapiRequest("/message/send-audio", { phone, audio: audioUrl, ptt });
+    return wapiRequest("/message/send-audio", { phone, audio: audioUrl, ptt, ...(replyId ? {messageId:replyId} : {}) });
   }
 
   async function wapiSendVideo(phone: string, videoUrl: string, caption?: string) {
@@ -390,6 +390,14 @@ Deno.serve(async (req) => {
        }
      }
 
+     let replyId: string | undefined;
+     let replyRowId: string | null = null;
+     if (body.reply_to_message_id != null) {
+       if (body.event_key !== "crm_manual" || !["send-text","send-audio"].includes(action) || typeof body.reply_to_message_id !== "string") return err("Resposta vinculada inválida");
+       const {data:original,error:originalError}=await admin.from("whatsapp_messages").select("id,wapi_message_id").eq("id",body.reply_to_message_id).eq("phone",normalizePhone(body.phone)).maybeSingle();
+       if(originalError || !original?.wapi_message_id) return err("Mensagem original indisponível nesta conversa",409);
+       replyId=original.wapi_message_id; replyRowId=original.id;
+     }
      // ========= FIREWALL: clientes de revendedores nunca recebem WhatsApp da FBFlix =========
      const SEND_ACTIONS = ["send-text", "send-image", "send-audio", "send-video", "send-button", "send-template", "trigger-flow", "send-replacement-alert"];
      if (SEND_ACTIONS.includes(action) && body?.user_id) {
@@ -529,14 +537,14 @@ Deno.serve(async (req) => {
 
       let normalizedPhone = normalizePhone(phone);
 
-      const result = await wapiSendText(normalizedPhone, message);
+      const result = await wapiSendText(normalizedPhone, message, true, replyId);
 
       await admin.from("whatsapp_logs").insert({
         template_id: template_id || null,
         user_id: user_id || null,
         phone: normalizedPhone,
         message_sent: message,
-        status: result.ok ? "sent" : "failed",
+        status: result.ok && result.data?.error !== true && result.data?.success !== false ? "sent" : "failed",
         wapi_message_id: getMessageId(result),
         error_message: result.ok ? null : JSON.stringify(result.data || result.raw || "Unknown error"),
         event_key: event_key || "custom",
@@ -545,7 +553,7 @@ Deno.serve(async (req) => {
       });
 
       // CRM thread log (outgoing)
-      if (result.ok) {
+      if (result.ok && result.data?.error !== true && result.data?.success !== false) {
         await admin.from("whatsapp_messages").insert({
           phone: normalizedPhone,
           wapi_message_id: getMessageId(result),
@@ -556,10 +564,11 @@ Deno.serve(async (req) => {
           status: "sent",
           sender_user_id: sender_user_id || null,
           sender_department_id: sender_department_id || null,
+          reply_to_message_id: replyRowId,
         });
       }
 
-      if (!result.ok) return err(`W-API error [${result.status}]: ${JSON.stringify(result.data || result.raw)}`, 502);
+      if (!result.ok || result.data?.error === true || result.data?.success === false) return err(`W-API error [${result.status}]: ${JSON.stringify(result.data || result.raw)}`, 502);
       return ok({ success: true, messageId: getMessageId(result) });
     }
 
@@ -612,14 +621,15 @@ Deno.serve(async (req) => {
 
       let normalizedPhone = normalizePhone(phone);
 
-      const result = await wapiSendAudio(normalizedPhone, audio_url);
+      if (event_key === "crm_manual" && !/\.(mp3|ogg)(?:\?|$)/i.test(audio_url)) return err("Envie áudio no formato MP3 ou OGG",422);
+      const result = await wapiSendAudio(normalizedPhone, audio_url, true, false, replyId);
 
       await admin.from("whatsapp_logs").insert({
         template_id: template_id || null,
         user_id: user_id || null,
         phone: normalizedPhone,
         message_sent: "[Áudio]",
-        status: result.ok ? "sent" : "failed",
+        status: result.ok && result.data?.error !== true && result.data?.success !== false ? "sent" : "failed",
         wapi_message_id: getMessageId(result),
         error_message: result.ok ? null : JSON.stringify(result.data || result.raw),
         event_key: event_key || "custom",
@@ -628,7 +638,7 @@ Deno.serve(async (req) => {
         audio_url,
       });
 
-      if (result.ok) {
+      if (result.ok && result.data?.error !== true && result.data?.success !== false) {
         await admin.from("whatsapp_messages").insert({
           phone: normalizedPhone,
           wapi_message_id: getMessageId(result),
@@ -640,10 +650,11 @@ Deno.serve(async (req) => {
           status: "sent",
           sender_user_id: sender_user_id || null,
           sender_department_id: sender_department_id || null,
+          reply_to_message_id: replyRowId,
         });
       }
 
-      if (!result.ok) return err(`W-API error [${result.status}]: ${JSON.stringify(result.data || result.raw)}`, 502);
+      if (!result.ok || result.data?.error === true || result.data?.success === false) return err(`W-API error [${result.status}]: ${JSON.stringify(result.data || result.raw)}`, 502);
       return ok({ success: true, messageId: getMessageId(result) });
     }
 
