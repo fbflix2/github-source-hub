@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react";
+import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { useQuery } from "@tanstack/react-query";
 import { useProxyFbflixPlan, useProxyFbflixAllProxies } from "@/hooks/useProxyFbflix";
 import { supabase } from "@/integrations/supabase/client";
@@ -39,6 +40,8 @@ const formatCurrency = (value: number) =>
  }
 
 export default function ProxyFbflixProxyTab() {
+  const {role} = useAdminAuth();
+  const canViewFinance = role === "admin";
   const [availablePage, setAvailablePage] = useState(1);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [period, setPeriod] = useState<Period>("30d");
@@ -353,7 +356,7 @@ export default function ProxyFbflixProxyTab() {
                 <div>
                   <p className="text-sm font-bold text-foreground capitalize">{plan?.proxy_subtype || "—"}</p>
                   <p className="text-xs text-muted-foreground">
-                    {subscription?.term === "yearly" ? "Anual" : "Mensal"} • ${plan?.monthly_price?.toFixed(2) || "0"}/mês
+                    {subscription?.term === "yearly" ? "Anual" : "Mensal"}{canViewFinance ? ` • ${plan?.monthly_price?.toFixed(2) || "0"}/mês` : ""}
                   </p>
                 </div>
               )}
@@ -394,7 +397,7 @@ export default function ProxyFbflixProxyTab() {
 
       {/* Financial Overview */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
-        <Card className="border-border/40 bg-card/60 backdrop-blur-sm">
+        {canViewFinance && (<Card className="border-border/40 bg-card/60 backdrop-blur-sm">
           <CardContent className="p-4 flex items-center gap-3">
             <div className="flex items-center justify-center size-10 rounded-lg bg-green-500/10">
               <TrendingUp className="size-5 text-green-500" />
@@ -404,9 +407,9 @@ export default function ProxyFbflixProxyTab() {
               <p className="text-xl font-bold text-foreground">{formatCurrency(financials.totalRevenue)}</p>
             </div>
           </CardContent>
-        </Card>
+        </Card>)}
 
-        <Card className="border-border/40 bg-card/60 backdrop-blur-sm">
+        {canViewFinance && (<Card className="border-border/40 bg-card/60 backdrop-blur-sm">
           <CardContent className="p-4 flex items-center gap-3">
             <div className="flex items-center justify-center size-10 rounded-lg bg-red-500/10">
               <TrendingDown className="size-5 text-red-500" />
@@ -421,9 +424,9 @@ export default function ProxyFbflixProxyTab() {
               )}
             </div>
           </CardContent>
-        </Card>
+        </Card>)}
 
-        <Card className={`border-border/40 bg-card/60 backdrop-blur-sm ${financials.totalProfit > 0 ? "border-green-500/30" : "border-destructive/30"}`}>
+        {canViewFinance && (<Card className={`border-border/40 bg-card/60 backdrop-blur-sm ${financials.totalProfit > 0 ? "border-green-500/30" : "border-destructive/30"}`}>
           <CardContent className="p-4 flex items-center gap-3">
             <div className={`flex items-center justify-center size-10 rounded-lg ${financials.totalProfit > 0 ? "bg-green-500/10" : "bg-destructive/10"}`}>
               <DollarSign className={`size-5 ${financials.totalProfit > 0 ? "text-green-500" : "text-destructive"}`} />
@@ -440,7 +443,7 @@ export default function ProxyFbflixProxyTab() {
               )}
             </div>
           </CardContent>
-        </Card>
+        </Card>)}
 
          <Card className="border-border/40 bg-card/60 backdrop-blur-sm">
            <CardContent className="p-4 flex items-center gap-3">
@@ -544,7 +547,7 @@ export default function ProxyFbflixProxyTab() {
       )}
 
       {/* Sales Chart */}
-      {(() => {
+      {canViewFinance && (() => {
         const since = getPeriodDate(period);
         const dailyMap = new Map<string, { receita: number; vendas: number }>();
         for (const sub of financials.subsWithPrices) {
@@ -628,7 +631,7 @@ export default function ProxyFbflixProxyTab() {
       })()}
 
       {/* Per-Product Breakdown */}
-      <Card className="border-border/40 bg-card/60 backdrop-blur-sm overflow-hidden">
+      {canViewFinance && (<Card className="border-border/40 bg-card/60 backdrop-blur-sm overflow-hidden">
         <CardHeader className="pb-3">
           <CardTitle className="text-sm font-semibold text-foreground">Vendas por Produto ProxyFbflix</CardTitle>
         </CardHeader>
@@ -695,7 +698,7 @@ export default function ProxyFbflixProxyTab() {
             </Table>
           </div>
         </CardContent>
-      </Card>
+      </Card>)}
 
       {/* Bandwidth Usage */}
       <ProxyFbflixBandwidthCard bandwidthLimitGB={plan?.bandwidth_limit || null} />
