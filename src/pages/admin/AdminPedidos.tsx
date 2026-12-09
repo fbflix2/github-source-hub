@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { useNavigate } from "react-router-dom";
 import { Search, ChevronLeft, ChevronRight, Eye, Trash2, Loader2, ShoppingCart, Package, BarChart3, ArrowRightLeft, Undo2, Pencil, Save } from "lucide-react";
 import ProductExchangeModal from "@/components/admin/ProductExchangeModal";
@@ -102,6 +103,8 @@ const formatDate = (d: string) => {
 };
 
 export default function AdminPedidos() {
+  const {role} = useAdminAuth();
+  const canViewFinance = role === "admin";
   const navigate = useNavigate();
   const [orders, setOrders] = useState<OrderWithDetails[]>(() => (ordersCache as OrderWithDetails[]) || []);
   const [loading, setLoading] = useState(() => !ordersCache);
@@ -443,10 +446,10 @@ export default function AdminPedidos() {
             <ShoppingCart className="size-4" />
             Pedidos
           </TabsTrigger>
-          <TabsTrigger value="balanco" className="gap-2 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
+          {canViewFinance && (<TabsTrigger value="balanco" className="gap-2 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
             <BarChart3 className="size-4" />
             Balanço de Vendas
-          </TabsTrigger>
+          </TabsTrigger>)}
         </TabsList>
 
         <TabsContent value="pedidos" className="mt-6 space-y-6">
@@ -609,9 +612,9 @@ export default function AdminPedidos() {
 
         </TabsContent>
 
-        <TabsContent value="balanco" className="mt-6">
+        {canViewFinance && (<TabsContent value="balanco" className="mt-6">
           <SalesBalanceTab />
-        </TabsContent>
+        </TabsContent>)}
       </Tabs>
 
       <Dialog open={!!editingOrder} onOpenChange={(open) => { if (!open && !savingEdit) setEditingOrder(null); }}>
