@@ -327,8 +327,10 @@ Deno.serve(async (req) => {
            body.sender_department_id = profile.department_id;
            body.user_id = conversation.client_user_id;
            const firstName = profile.full_name.trim().split(/\s+/)[0];
-           const signature = `*${firstName}* | ${department.name}`;
-           const legacySignatures = [`${profile.full_name.trim()} | ${department.name}`, `${firstName} | ${department.name}`, `*${firstName}*| ${department.name}`];
+           // Display-only brand signature for the designated administrator; routing remains unchanged.
+           const signatureDepartment = isAdmin && uid === "51d84540-066d-4f6d-b06b-a4c6156474c3" ? "Fbflix" : department.name;
+           const signature = `*${firstName}* | ${signatureDepartment}`;
+           const legacySignatures = [`${profile.full_name.trim()} | ${department.name}`, `${firstName} | ${department.name}`, `*${firstName}*| ${department.name}`, `*${firstName}* | ${department.name}`, `*${firstName}*| ${signatureDepartment}`];
            const sign = (value: string) => {
              let content = value.trimStart();
              for (const prefix of [signature, ...legacySignatures]) {
