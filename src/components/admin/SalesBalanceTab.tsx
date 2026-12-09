@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
+import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { supabase } from "@/integrations/supabase/client";
 import { useProxyRevenue } from "@/hooks/useProxyRevenue";
 import {
@@ -34,6 +35,11 @@ interface SaleRow {
 }
 
 export default function SalesBalanceTab() {
+  const {role} = useAdminAuth();
+  return role === "admin" ? <SalesBalanceContent /> : null;
+}
+
+function SalesBalanceContent() {
   const [dateFilter, setDateFilter] = useState<DateFilter>("30dias");
   const [categoryFilter, setCategoryFilter] = useState("todos");
   const [loading, setLoading] = useState(true);
