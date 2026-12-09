@@ -13,7 +13,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AdminMobileHeader } from "./mobile/AdminMobileHeader";
 import { AdminMobileBottomNav } from "./mobile/AdminMobileBottomNav";
-import { normalizeAdminAllowedPaths } from "@/lib/admin-permissions";
+import { normalizeAdminAllowedPaths, isAdminFinancialPath } from "@/lib/admin-permissions";
 
 export function AdminLayout() {
   const { isAdmin, loading, role } = useAdminAuth();
@@ -30,6 +30,10 @@ export function AdminLayout() {
   useEffect(() => {
     if (loading || !isAdmin) return;
 
+    if (role === "moderator" && isAdminFinancialPath(location.pathname)) {
+      navigate("/admin/chat", { replace: true });
+      return;
+    }
     if (role !== "moderator") {
       setPermChecked(true);
       return;
@@ -51,11 +55,11 @@ export function AdminLayout() {
           return;
         }
 
-        const effectiveAllowed = [...normalizeAdminAllowedPaths(perms.allowed_paths as string[])];
+        const effectiveAllowed = [...normalizeAdminAllowedPaths(perms.allowed_paths as string[])].filter(p => !isAdminFinancialPath(p));
         const currentAllowed = effectiveAllowed.some(p => location.pathname === p || location.pathname.startsWith(p + "/"));
 
         if (!currentAllowed) {
-          navigate(effectiveAllowed[0], { replace: true });
+          navigate(effectiveAllowed[0] || "/admin/chat", { replace: true });
         }
       } catch (err) {
         console.error("Error checking mod permissions:", err);
@@ -67,7 +71,7 @@ export function AdminLayout() {
     checkAndRedirect();
   }, [loading, isAdmin, role, location.pathname, navigate]);
 
-  if (loading || !isAdmin || !permChecked) {
+  if (loading || !isAdmin || !permChecked || (role === "moderator" && isAdminFinancialPath(location.pathname))) {
     return (
       <div className={`min-h-screen flex items-center justify-center ${isWhatsAppCRM ? 'bg-[#0F1013]' : 'bg-[#0a0505]'}`}>
         <div className="flex items-center gap-2">
