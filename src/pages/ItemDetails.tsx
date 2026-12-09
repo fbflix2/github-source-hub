@@ -247,7 +247,7 @@ export default function ItemDetails() {
         .order("created_at", { ascending: true })
         .order("id", { ascending: true });
       const parents = (stockItems || []).filter(s => !s.parent_id);
-      const multiUnit = parents.length > 1 || (Number(itemData.quantity || 1) > 1 && parents.length > 0);
+      const multiUnit = parents.length > 1 || Number(itemData.quantity || 1) > 1;
       const unitIndex = requestedUnit === null ? null : Number(requestedUnit) - 1;
       const snapshots: Record<string, any>[] = Array.isArray(orderItemDeliveryData?.units) ? orderItemDeliveryData.units : [];
       const matchingParent = comboProfileId ? parents.find(s => stockItems?.some(child => child.parent_id === s.id && child.id === comboProfileId)) : undefined;
@@ -260,26 +260,24 @@ export default function ItemDetails() {
           ? parents[unitIndex]
           : matchingParent || (multiUnit ? parents[0] : preferredStockItem || parents[0] || stockItems?.[0]);
       const invalidUnit = unitIndex !== null && (!Number.isInteger(unitIndex) || unitIndex < 0 || unitIndex >= Number(itemData.quantity || 1));
-      if (invalidUnit || (requestedStockItemId && !mainStockItem) || (multiUnit && (!mainStockItem || stockError)) || (requestedUnit !== null && Number(itemData.quantity || 1)>1 && !mainStockItem)) {
+      if (stockError || invalidUnit || (requestedStockItemId && !mainStockItem) || (multiUnit && (!mainStockItem || (!requestedStockItemId && unitIndex === null && !matchingParent))) || (requestedUnit !== null && Number(itemData.quantity || 1)>1 && !mainStockItem)) {
         setOrderItem(null); setStockData({}); setLoading(false); return;
       }
       const selectedSnapshot = mainStockItem ? snapshots.find(u => u.stock_item_id === mainStockItem.id) : undefined;
-      const unitDelivery = multiUnit ? selectedSnapshot : orderItemDeliveryData;
+      const unitDelivery = selectedSnapshot || (multiUnit ? undefined : orderItemDeliveryData);
 
       {
         // Keep the existing order-scoped lookup; use only the already-authorized delivery snapshot as fallback.
         let linkedChildren = mainStockItem ? stockItems?.filter((s: any) => s.parent_id === mainStockItem.id) || [] : [];
         
-        // If no children found in current results, fetch them separately by parent_id
-        if (linkedChildren.length === 0 && mainStockItem?.type === "combo") {
-          const { data: childItems } = await supabase
-            .from("stock_items")
-            .select("*")
-            .eq("parent_id", mainStockItem.id)
-            .is("deleted_at", null);
-          linkedChildren = childItems || [];
+        // The order-linked rows are authoritative; never include unassigned stock children.
+        // A legacy snapshot is allowed only when no current parent/child rows exist.
+        const children = resolveComboChildren(linkedChildren, mainStockItem ? undefined : unitDelivery?.comboItems);
+        if (mainStockItem?.type === "combo" && !children.length) {
+          setOrderItem(null); setStockData({}); setLoading(false);
+          toast.error("Itens deste combo ainda não vinculados ao pedido. Contate o suporte.");
+          return;
         }
-        const children = resolveComboChildren(linkedChildren, unitDelivery?.comboItems);
         if (comboProfileId && !children.some(child => child.id === comboProfileId)) {
           setOrderItem(null); setLoading(false); return;
         }
@@ -291,7 +289,7 @@ export default function ItemDetails() {
             setStockItemId(targetChild.stockItemId);
             if (targetChild.status === "bloqueado" || mainStockItem?.status === "bloqueado") setIsBlocked(true);
             if (targetChild.status === "ok") setIsConfirmedOk(true);
-            const childData = (targetChild.data && typeof targetChild.data === "object") ? targetChild.data as StockData : {} as StockData;
+            const childData = (targetChild.data && typeof targetChild.data === "object") ? { ...targetChild.data } as StockData : {} as StockData;
             if (targetChild.identification_link) childData.linkPerfil = targetChild.identification_link;
             if (targetChild.identification) childData.idPerfil = targetChild.identification;
             setStockData(childData);
@@ -748,14 +746,14 @@ export default function ItemDetails() {
           name: selectedChild
             ? safeBlockName(c.identification || c.data.idPerfil || c.name, "perfil_" + (index + 1)) + ".txt"
             : comboBlockFileName(c.identification || c.data.idPerfil || c.name, index),
-          content: formatBlocoContent(template, { ...c.data, descricao: c.data.descricao || descricao }, order.code, orderDate, c.name, isInstagram),
+          content: formatBlocoContent(template, c.data, order.code, orderDate, c.name, isInstagram),
         }));
         await downloadBlockFiles(files, blockArchiveName(itemName, "combo"), !selectedChild);
         toast.success(selectedChild ? "Bloco do perfil baixado." : "ZIP gerado com " + files.length + " blocos disponíveis.");
       } else {
         await downloadBlockFiles([{
           name: safeBlockName(stockData.idPerfil || orderItem.id || order.code) + ".txt",
-          content: formatBlocoContent(template, { ...stockData, descricao }, order.code, orderDate, itemName, isInstagram),
+          content: formatBlocoContent(template, comboProfileId ? stockData : { ...stockData, descricao }, order.code, orderDate, itemName, isInstagram),
         }], itemName);
       }
     } catch {
