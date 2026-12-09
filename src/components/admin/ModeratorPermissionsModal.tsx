@@ -5,6 +5,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Loader2, ShieldCheck } from "lucide-react";
+import { isAdminFinancialPath } from "@/lib/admin-permissions";
 
 const allMenuOptions = [
   { path: "/admin", label: "Dashboard" },
@@ -57,7 +58,7 @@ const allMenuOptions = [
   { path: "/admin/fornecedor", label: "Fornecedor Secreto" },
   { path: "/admin/solicitacoes-amizade", label: "Solicitações de Amizade" },
   { path: "/admin/backup-fb", label: "Backup Fb" },
-];
+].filter(option => !isAdminFinancialPath(option.path));
 
 interface ModeratorPermissionsModalProps {
   open: boolean;
@@ -85,7 +86,7 @@ export default function ModeratorPermissionsModal({ open, onClose, member }: Mod
       });
       if (error) throw new Error(error.message);
       if (data?.error) throw new Error(data.error);
-      setAllowedPaths(data.allowed_paths || []);
+      setAllowedPaths((data.allowed_paths || []).filter((path:string) => !isAdminFinancialPath(path)));
     } catch (err: any) {
       toast.error("Erro ao carregar permissões: " + err.message);
     } finally {
