@@ -263,7 +263,7 @@ Deno.serve(async (req) => {
        const name = (client.full_name || "").trim().split(/\s+/)[0] || "cliente";
        const bm = vault.bm_name || "sua BM";
        const message = kind === "expired"
-         ? `Olá, ${name}! Aqui é a equipe Safe BM da FBFLIX.\n\nO período de proteção registrado para a BM *${bm}* venceu em *${expiryText}*.\n\nPodemos reativar o Safe BM para a sua BM?\n\n*Andressa | Safe BM - FBFLIX*`
+         ? `Olá, ${name}! Aqui é a equipe Safe BM da FBFLIX.\n\nO período de proteção registrado para a BM *${bm}* venceu em *${expiryText}*.\n\nPodemos reativar o Safe BM para a sua BM?\n\n*Andressa* | Safe BM - FBFLIX`
          : `Olá, ${name}!\nIdentificamos uma restrição/desativação na BM *${bm}*, conforme a verificação da nossa equipe. Essa situação é diferente do vencimento da assinatura Safe BM. Orientamos consultar o status na Meta e entrar em contato com nosso suporte para orientações sobre os próximos passos.\n\nEquipe Safe BM | FBFLIX`;
        if (body.mode === "preview") return ok({ success: true, message, phone, client_name: client.full_name || "Cliente", bm_name: bm, expiry: expiryText });
        if (kind === "restricted" && body.confirmed_restriction !== true) return err("Confirme que a restrição foi verificada", 400);
@@ -326,8 +326,17 @@ Deno.serve(async (req) => {
            body.sender_user_id = uid;
            body.sender_department_id = profile.department_id;
            body.user_id = conversation.client_user_id;
-           const signature = `${profile.full_name.trim()} | ${department.name}`;
-           const sign = (value: string) => value.startsWith(signature + "\n\n") ? value : `${signature}\n\n${value}`;
+           const firstName = profile.full_name.trim().split(/\s+/)[0];
+           const signature = `*${firstName}* | ${department.name}`;
+           const legacySignatures = [`${profile.full_name.trim()} | ${department.name}`, `${firstName} | ${department.name}`, `*${firstName}*| ${department.name}`];
+           const sign = (value: string) => {
+             let content = value.trimStart();
+             for (const prefix of [signature, ...legacySignatures]) {
+               if (content === prefix) { content = ""; break; }
+               if (content.startsWith(prefix + "\n\n")) { content = content.slice(prefix.length).trimStart(); break; }
+             }
+             return content ? `${signature}\n\n${content}` : signature;
+           };
            if (["send-text", "send-button"].includes(action) && typeof body.message === "string" && body.message.trim()) body.message = sign(body.message.trim());
            if (["send-image", "send-video"].includes(action)) body.caption = sign(typeof body.caption === "string" ? body.caption.trim() : "");
          }
