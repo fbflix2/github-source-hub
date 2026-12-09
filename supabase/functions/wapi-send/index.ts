@@ -222,30 +222,47 @@ Deno.serve(async (req) => {
      const body = await req.json();
      const { action } = body;
 
-     // CRM manual sends must use the authenticated operator, not client-supplied identity.
-     if (body.event_key === "crm_manual" || body.sender_user_id || body.sender_department_id) {
+     // Protect user-controlled send routes even when the caller omits crm_manual.
+     // Scheduled queue and alert routes retain their existing internal integration.
+     const directActions = ["send-text", "send-image", "send-audio", "send-video", "send-button"];
+     const administrativeActions = ["send-template", "trigger-flow", "send-bulk", "fetch-contacts", "check-phone", "campaign-stats", "check-status"];
+     const explicitCRM = body.event_key === "crm_manual" || !!body.sender_user_id || !!body.sender_department_id;
+     const direct = directActions.includes(action);
+     if (explicitCRM || direct || administrativeActions.includes(action)) {
        const token = req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
        if (!token) return err("Operador não autenticado", 401);
-       const { data: authData, error: authError } = await admin.auth.getUser(token);
-       const uid = authData?.user?.id;
-       if (authError || !uid) return err("Sessão inválida", 401);
-       const { data: staff, error: staffError } = await admin.rpc("is_staff", { _user_id: uid });
-       if (staffError || !staff) return err("Acesso negado", 403);
-       if (typeof body.phone !== "string") return err("Conversa inválida");
-       const [{ data: profile, error: profileError }, { data: conversation, error: convoError }] = await Promise.all([
-         admin.from("profiles").select("department_id,full_name").eq("user_id", uid).maybeSingle(),
-         admin.from("whatsapp_conversations").select("assigned_to,department_id,client_user_id").eq("phone", normalizePhone(body.phone)).maybeSingle(),
-       ]);
-       if (profileError || convoError || !profile?.department_id || conversation?.assigned_to !== uid || conversation?.department_id !== profile.department_id) return err("Assuma o atendimento no seu departamento antes de responder", 403);
-       const { data: department, error: deptError } = await admin.from("departments").select("name").eq("id", profile.department_id).eq("active", true).maybeSingle();
-       if (deptError || !department || !profile.full_name?.trim()) return err("Departamento ou operador inválido", 403);
-       body.sender_user_id = uid;
-       body.sender_department_id = profile.department_id;
-       body.user_id = conversation.client_user_id;
-       const signature = `${profile.full_name.trim()} | ${department.name}`;
-       const sign = (value: string) => value.startsWith(signature + "\n\n") ? value : `${signature}\n\n${value}`;
-       if (action === "send-text" && typeof body.message === "string" && body.message.trim()) body.message = sign(body.message.trim());
-       if (["send-image", "send-video"].includes(action)) body.caption = sign(typeof body.caption === "string" ? body.caption.trim() : "");
+       const trustedService = !!SUPABASE_SERVICE_ROLE_KEY && token === SUPABASE_SERVICE_ROLE_KEY;
+       if (trustedService && explicitCRM) return err("Envio CRM exige sessão de operador", 403);
+       if (!trustedService) {
+         const { data: authData, error: authError } = await admin.auth.getUser(token);
+         const uid = authData?.user?.id;
+         if (authError || !uid) return err("Sessão inválida", 401);
+         const { data: staff, error: staffError } = await admin.rpc("is_staff", { _user_id: uid });
+         if (staffError || !staff) return err("Acesso negado", 403);
+         const { data: isAdmin, error: adminError } = await admin.rpc("has_role", { _user_id: uid, _role: "admin" });
+         if (adminError) return err("Não foi possível validar a permissão", 403);
+         const crm = explicitCRM || (direct && !isAdmin);
+         if (!crm && !isAdmin) return err("Ação reservada à administração", 403);
+         if (crm) {
+           if (!direct || typeof body.phone !== "string") return err("Ação CRM inválida", 400);
+           const [{ data: profile, error: profileError }, { data: conversation, error: convoError }] = await Promise.all([
+             admin.from("profiles").select("department_id,full_name").eq("user_id", uid).maybeSingle(),
+             admin.from("whatsapp_conversations").select("assigned_to,department_id,client_user_id,crm_transfer_pending").eq("phone", normalizePhone(body.phone)).maybeSingle(),
+           ]);
+           if (profileError || convoError || !profile?.department_id || conversation?.assigned_to !== uid || conversation?.department_id !== profile.department_id) return err("Assuma o atendimento no seu departamento antes de responder", 403);
+           if (conversation.crm_transfer_pending) return err("Aceite a transferência antes de responder", 409);
+           const { data: department, error: deptError } = await admin.from("departments").select("name").eq("id", profile.department_id).eq("active", true).maybeSingle();
+           if (deptError || !department || !profile.full_name?.trim()) return err("Departamento ou operador inválido", 403);
+           body.event_key = "crm_manual";
+           body.sender_user_id = uid;
+           body.sender_department_id = profile.department_id;
+           body.user_id = conversation.client_user_id;
+           const signature = `${profile.full_name.trim()} | ${department.name}`;
+           const sign = (value: string) => value.startsWith(signature + "\n\n") ? value : `${signature}\n\n${value}`;
+           if (["send-text", "send-button"].includes(action) && typeof body.message === "string" && body.message.trim()) body.message = sign(body.message.trim());
+           if (["send-image", "send-video"].includes(action)) body.caption = sign(typeof body.caption === "string" ? body.caption.trim() : "");
+         }
+       }
      }
 
      // ========= FIREWALL: clientes de revendedores nunca recebem WhatsApp da FBFlix =========
