@@ -269,19 +269,21 @@ Deno.serve(async (req) => {
        if (kind === "restricted" && body.confirmed_restriction !== true) return err("Confirme que a restrição foi verificada", 400);
        if (body.expected_message !== message || body.expected_phone !== phone) return err("Dados alterados. Abra a prévia novamente antes de enviar.", 409);
        if (typeof body.request_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.request_id)) return err("Identificador de envio inválido", 400);
-       const eventKey = kind === "expired" ? "safebm_manual_expired" : "safebm_manual_restricted";
-       const { data: previous, error: previousError } = await admin.from("whatsapp_logs").select("id").eq("event_key",eventKey).contains("metadata",{vault_id:vault.id}).in("status",["sending","sent","delivered","read","replied"]).gte("created_at",new Date(Date.now()-60000).toISOString()).limit(1);
-       if (previousError) return err("Não foi possível verificar o histórico de avisos", 500);
-       if (previous?.length) return err("Já existe um envio recente para esta BM. Aguarde um minuto antes de repetir.",409);
-       const { error: logError } = await admin.from("whatsapp_logs").insert({ id:body.request_id,user_id:vault.user_id,phone,message_sent:message,status:"sending",event_key:eventKey,message_type:"text",metadata:{vault_id:vault.id,notice_type:kind,operator_id:uid,source:"safe_bm_monitoring"} });
-       if (logError) return err(logError.code === "23505" ? "Este envio já foi solicitado" : "Não foi possível registrar o aviso",logError.code === "23505" ? 409 : 500);
+       // Reserve the CRM conversation and audit row atomically before contacting WhatsApp.
+       const { data: operatorDepartmentId, error: reservationError } = await admin.rpc("safebm_reserve_crm_notice", {
+         p_vault: vault.id, p_operator: uid, p_phone: phone, p_kind: kind, p_request: body.request_id, p_message: message
+       });
+       if (reservationError || !operatorDepartmentId) {
+         const conflict = reservationError?.code === "23505" || reservationError?.code === "P0001" || reservationError?.code === "42501";
+         return err(reservationError?.code === "23505" ? "Este envio já foi solicitado" : conflict ? reservationError?.message || "Atendimento indisponível" : "Não foi possível atribuir a conversa no CRM", conflict ? 409 : 500);
+       }
        try {
          const result = await wapiSendText(phone, message);
          const sent = result.ok && result.data?.error !== true && result.data?.success !== false;
          const messageId = getMessageId(result);
          const { error: updateError } = await admin.from("whatsapp_logs").update({status:sent?"sent":"failed",wapi_message_id:messageId,error_message:sent?null:"Falha no provedor WhatsApp"}).eq("id",body.request_id);
          if (!sent) return err("O provedor não confirmou o envio. Consulte o histórico antes de tentar novamente.",502);
-         const { error: threadError } = await admin.from("whatsapp_messages").insert({phone,wapi_message_id:messageId,direction:"out",from_me:true,body:message,message_type:"text",status:"sent"});
+         const { error: threadError } = await admin.from("whatsapp_messages").insert({phone,wapi_message_id:messageId,direction:"out",from_me:true,body:message,message_type:"text",status:"sent",sender_user_id:uid,sender_department_id:operatorDepartmentId});
          return ok({success:true,messageId,warning:updateError||threadError?"Enviado, mas houve falha ao atualizar o histórico.":null});
        } catch (e) {
          // An interrupted network request may have reached the provider. Do not mark it safe to retry.
