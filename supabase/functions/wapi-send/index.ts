@@ -362,19 +362,20 @@ Deno.serve(async (req) => {
              admin.from("profiles").select("department_id,full_name").eq("user_id", uid).maybeSingle(),
              admin.from("whatsapp_conversations").select("assigned_to,department_id,client_user_id,crm_transfer_pending").eq("phone", normalizePhone(body.phone)).maybeSingle(),
            ]);
-           if (profileError || convoError || !profile?.department_id || conversation?.assigned_to !== uid || conversation?.department_id !== profile.department_id) return err("Assuma o atendimento no seu departamento antes de responder", 403);
+           const brandAdmin = isAdmin === true && uid === "51d84540-066d-4f6d-b06b-a4c6156474c3";
+           if (profileError || convoError || !profile || (!brandAdmin && !profile.department_id) || conversation?.assigned_to !== uid || conversation?.department_id !== (brandAdmin ? null : profile.department_id)) return err("Assuma o atendimento no seu departamento antes de responder", 403);
            if (conversation.crm_transfer_pending) return err("Aceite a transferência antes de responder", 409);
-           const { data: department, error: deptError } = await admin.from("departments").select("name").eq("id", profile.department_id).eq("active", true).maybeSingle();
+           const { data: department, error: deptError } = brandAdmin ? {data:{name:"Fbflix"},error:null} : await admin.from("departments").select("name").eq("id", profile.department_id).eq("active", true).maybeSingle();
            if (deptError || !department || !profile.full_name?.trim()) return err("Departamento ou operador inválido", 403);
            body.event_key = "crm_manual";
            body.sender_user_id = uid;
-           body.sender_department_id = profile.department_id;
+           body.sender_department_id = brandAdmin ? null : profile.department_id;
            body.user_id = conversation.client_user_id;
            const firstName = profile.full_name.trim().split(/\s+/)[0];
            // Display-only brand signature for the designated administrator; routing remains unchanged.
            const signatureDepartment = isAdmin && uid === "51d84540-066d-4f6d-b06b-a4c6156474c3" ? "Fbflix" : department.name;
            const signature = `*${firstName}* | ${signatureDepartment}`;
-           const legacySignatures = [`${profile.full_name.trim()} | ${department.name}`, `${firstName} | ${department.name}`, `*${firstName}*| ${department.name}`, `*${firstName}* | ${department.name}`, `*${firstName}*| ${signatureDepartment}`];
+           const legacySignatures = [...(brandAdmin ? [`${profile.full_name.trim()} | Comercial`, `${firstName} | Comercial`, `*${firstName}* | Comercial`] : []), `${profile.full_name.trim()} | ${department.name}`, `${firstName} | ${department.name}`, `*${firstName}*| ${department.name}`, `*${firstName}* | ${department.name}`, `*${firstName}*| ${signatureDepartment}`];
            const sign = (value: string) => {
              let content = value.trimStart();
              for (const prefix of [signature, ...legacySignatures]) {
