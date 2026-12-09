@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,7 @@ import {
   Search, Shield, ShieldCheck, ShieldOff, Plus, Loader2,
   ExternalLink, Pencil, Trash2, DollarSign, Link2,
   TrendingUp, Activity, BarChart3, CheckCircle, MoreVertical,
-  FileDown, Clock, Check, AlertTriangle, Copy, Timer, HeartPulse, Wifi, WifiOff
+  FileDown, Clock, Check, AlertTriangle, Copy, Timer, HeartPulse, Wifi, WifiOff, MessageCircle
 } from "lucide-react";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription
@@ -20,6 +20,8 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger
 } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
 import { format, subDays, isAfter, addMonths, isBefore } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { Progress } from "@/components/ui/progress";
@@ -133,12 +135,101 @@ function getVaultProtectionWindow(v: Pick<SafeBmVault, "protection_start" | "las
 }
 
 type TabType = "pendentes" | "monitoramento" | "expirando" | "renovacoes";
+type NoticeKind = "expired" | "restricted";
+type NoticePreview = { message: string; phone: string; client_name: string; bm_name: string; expiry: string };
+
+async function callSafeBmNotice(payload: Record<string, unknown>) {
+  const { data, error } = await supabase.functions.invoke("wapi-send", { body: { action: "safe-bm-notice", ...payload } });
+  if (error) {
+    let message = error.message;
+    try { const details = await (error as any).context?.json(); if (details?.error) message = details.error; } catch { /* generic error remains */ }
+    throw new Error(message || "Não foi possível concluir a operação");
+  }
+  if (!data?.success) throw new Error(data?.error || "Operação não confirmada");
+  return data;
+}
+
+function SafeBmNoticeDialog({ vault, onClose }: { vault: SafeBmVault; onClose: () => void }) {
+  const [kind, setKind] = useState<NoticeKind>(getVaultProtectionWindow(vault).expired ? "expired" : "restricted");
+  const [preview, setPreview] = useState<NoticePreview | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [confirmedRestriction, setConfirmedRestriction] = useState(false);
+  const [attempted, setAttempted] = useState(false);
+  const sendingRef = useRef(false);
+  const requestId = useRef(crypto.randomUUID());
+  useEffect(() => {
+    let active = true;
+    setLoading(true); setPreview(null); setProblem(""); setConfirmedRestriction(false);
+    callSafeBmNotice({ mode:"preview", vault_id:vault.id, notice_type:kind })
+      .then(data => { if (active) setPreview(data as NoticePreview); })
+      .catch(e => { if (active) setProblem(e.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [vault.id, kind]);
+
+  const send = async () => {
+    if (!preview || loading || sendingRef.current || attempted || (kind === "restricted" && !confirmedRestriction)) return;
+    sendingRef.current = true; setSending(true); setAttempted(true); setProblem("");
+    try {
+      const result = await callSafeBmNotice({ mode:"send", vault_id:vault.id, notice_type:kind, confirmed_restriction:confirmedRestriction, expected_message:preview.message, expected_phone:preview.phone, request_id:requestId.current });
+      if (result.warning) toast.warning(result.warning);
+      else toast.success("Aviso enviado ao WhatsApp do cliente");
+      onClose();
+    } catch (e: any) {
+      setProblem(e.message + " Confira o histórico antes de solicitar outro envio.");
+      toast.error(e.message);
+    } finally { sendingRef.current = false; setSending(false); }
+  };
+
+  return (
+    <Dialog open onOpenChange={open => { if (!open && !sending) onClose(); }}>
+      <DialogContent className="sm:max-w-lg" onEscapeKeyDown={e => { if (sending) e.preventDefault(); }} onPointerDownOutside={e => { if (sending) e.preventDefault(); }}>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><MessageCircle className="size-5 text-emerald-400" /> Avisar cliente pelo WhatsApp</DialogTitle>
+          <DialogDescription>Selecione o aviso e confira a mensagem antes do envio direto.</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="rounded-lg border border-border bg-muted/20 p-3 text-sm space-y-1">
+            <p className="font-medium">{vault.bm_name}</p>
+            <p className="text-muted-foreground text-xs">{preview?.client_name || vault.client_name || "Cliente"}</p>
+            {preview && <p className="text-muted-foreground text-xs">WhatsApp: +{preview.phone}</p>}
+          </div>
+          <div className="space-y-1.5">
+            <Label>Tipo de aviso</Label>
+            <Select value={kind} disabled={sending || attempted} onValueChange={v => { setPreview(null); setLoading(true); setKind(v as NoticeKind); }}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="expired">Assinatura Safe BM vencida</SelectItem>
+                <SelectItem value="restricted">BM desativada / com restrição</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          {loading ? <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Preparando mensagem...</div> : preview && (
+            <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3 space-y-2">
+              <p className="text-xs text-emerald-400 font-medium">Prévia da mensagem</p>
+              <p className="text-sm whitespace-pre-wrap break-words">{preview.message}</p>
+            </div>
+          )}
+          {kind === "restricted" && <label className="flex items-start gap-2 text-xs text-muted-foreground"><Checkbox checked={confirmedRestriction} disabled={sending || attempted} onCheckedChange={v => setConfirmedRestriction(v === true)} /><span>Confirmei a restrição ou desativação da BM. O aviso não altera o status da assinatura.</span></label>}
+          {problem && <p role="alert" className="rounded-md bg-destructive/10 p-3 text-xs text-destructive">{problem}</p>}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={sending}>{attempted ? "Fechar" : "Cancelar"}</Button>
+          <Button className="gap-2 bg-emerald-600 hover:bg-emerald-700 text-white" disabled={loading || !preview || sending || attempted || (kind === "restricted" && !confirmedRestriction)} onClick={send}>{sending ? <Loader2 className="size-4 animate-spin" /> : <MessageCircle className="size-4" />} Enviar WhatsApp</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export default function AdminSafeBM() {
   const [vaults, setVaults] = useState<SafeBmVault[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
+  const [noticeVault, setNoticeVault] = useState<SafeBmVault | null>(null);
   const [editingVault, setEditingVault] = useState<SafeBmVault | null>(null);
   const [saving, setSaving] = useState(false);
   const [pendingRequests, setPendingRequests] = useState<any[]>([]);
@@ -921,7 +1012,7 @@ export default function AdminSafeBM() {
                                 )}
                               </div>
                             </TableCell>
-                            <TableCell className="text-sm text-muted-foreground">{v.client_name || "—"}</TableCell>
+                            <TableCell className="text-sm text-muted-foreground"><div className="space-y-1.5"><p>{v.client_name || "—"}</p><Button variant="outline" size="sm" className="h-7 gap-1.5 text-[11px] text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/10 hover:text-emerald-300" onClick={() => setNoticeVault(v)}><MessageCircle className="size-3.5" /> Avisar cliente</Button></div></TableCell>
                             <TableCell>
                               {v.bm_tracking ? (
                                 <div className="space-y-0.5">
@@ -1149,6 +1240,7 @@ export default function AdminSafeBM() {
                           <TableCell>{getStatusBadge(v.status)}</TableCell>
                           <TableCell className="text-right">
                             <div className="flex items-center justify-end gap-2">
+                              <Button size="sm" variant="outline" className="gap-1.5 h-8 text-xs text-emerald-400 border-emerald-500/25" onClick={() => setNoticeVault(v)}><MessageCircle className="size-3" /> Avisar</Button>
                               <Button size="sm" variant="outline" className="gap-1.5 h-8 text-xs" onClick={() => openEdit(v)}>
                                 <Pencil className="size-3" /> Editar
                               </Button>
@@ -1275,6 +1367,8 @@ export default function AdminSafeBM() {
           )}
         </div>
       )}
+
+      {noticeVault && <SafeBmNoticeDialog key={noticeVault.id} vault={noticeVault} onClose={() => setNoticeVault(null)} />}
 
       {/* ───── ADD / EDIT MODAL ───── */}
 
