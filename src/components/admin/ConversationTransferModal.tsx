@@ -47,7 +47,7 @@ export function ConversationTransferModal({
     setLoading(true);
     (async () => {
       const [{ data: deps }, { data: roles }] = await Promise.all([
-        supabase.from("departments" as any).select("id, name").order("sort_order"),
+        supabase.from("departments" as any).select("id, name").eq("active", true).order("sort_order"),
         supabase.from("user_roles").select("user_id").in("role", ["admin", "moderator"]),
       ]);
       const userIds = Array.from(new Set((roles ?? []).map((r: any) => r.user_id)));
@@ -71,7 +71,7 @@ export function ConversationTransferModal({
       : members.filter((m) => m.department_id === toDepartmentId);
   // Fallback: if filtering by department yields no one, show all staff so
   // the admin can still pick someone to transfer to.
-  const filteredMembers = filteredByDept.length > 0 ? filteredByDept : members;
+  const filteredMembers = kind === "whatsapp" ? filteredByDept : filteredByDept.length > 0 ? filteredByDept : members;
 
   const handleSubmit = async () => {
     setSubmitting(true);
@@ -87,6 +87,15 @@ export function ConversationTransferModal({
             ? null
             : toDepartmentId;
 
+      if (kind === "whatsapp") {
+        if (!conversationPhone || !finalDeptId) throw new Error("Selecione um departamento ativo");
+        const { error } = await supabase.rpc("crm_wa_transfer" as any, { p_phone: conversationPhone, p_department: finalDeptId, p_user: finalUserId, p_note: note.trim(), p_expected_user: currentAssignee ?? null, p_expected_department: currentDepartmentId ?? null });
+        if (error) throw error;
+        toast.success("Atendimento transferido");
+        onTransferred?.(finalUserId, finalDeptId);
+        onClose();
+        return;
+      }
       // 1) Log the transfer
       const { error: logErr } = await supabase.from("conversation_transfers" as any).insert({
         kind,
@@ -108,7 +117,7 @@ export function ConversationTransferModal({
           .update({ assigned_to: finalUserId, department_id: finalDeptId } as any)
           .eq("id", ticketId);
         if (error) throw error;
-      } else if (kind === "whatsapp" && conversationPhone) {
+      } else if (conversationPhone) {
         const { error } = await supabase
           .from("whatsapp_conversations")
           .update({ assigned_to: finalUserId, department_id: finalDeptId } as any)
@@ -144,11 +153,11 @@ export function ConversationTransferModal({
           <div className="space-y-4">
             <div>
               <label className="text-xs text-muted-foreground mb-1 block">Departamento</label>
-              <Select value={toDepartmentId} onValueChange={(v) => { setToDepartmentId(v); setToUserId("__keep__"); }}>
+              <Select value={toDepartmentId} onValueChange={(v) => { setToDepartmentId(v); setToUserId(kind === "whatsapp" ? "__none__" : "__keep__"); }}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__keep__">Manter atual</SelectItem>
-                  <SelectItem value="__any__">Sem departamento</SelectItem>
+                  {kind !== "whatsapp" && <SelectItem value="__any__">Sem departamento</SelectItem>}
                   {departments.map((d) => (
                     <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>
                   ))}
