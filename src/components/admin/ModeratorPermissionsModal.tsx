@@ -40,6 +40,7 @@ const allMenuOptions = [
   { path: "/admin/configuracoes/bloco-padrao", label: "Configurações > Bloco Padrão" },
   { path: "/admin/configuracoes/feedbacks", label: "Configurações > Feedbacks" },
   { path: "/admin/configuracoes/usuarios", label: "Configurações > Usuários" },
+  { path: "/admin/configuracoes/migrados", label: "Configurações > Migração de Clientes" },
   { path: "/admin/configuracoes/saude", label: "Configurações > Saúde do Sistema" },
   { path: "/admin/banners", label: "Configurações > Banners" },
   { path: "/admin/tutoriais", label: "Configurações > Tutoriais" },
