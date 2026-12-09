@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { MessageCircle, Send, Search, User, Loader2, RefreshCw, CheckCircle2, RotateCw, Zap, Plus, Trash2, UserCheck, Paperclip, Mic, Square, StickyNote, Tag as TagIcon, X, Volume2, VolumeX, Sparkles, Filter, Inbox, Clock, ArrowRightLeft } from "lucide-react";
+import { MessageCircle, Send, Search, User, Loader2, RefreshCw, CheckCircle2, RotateCw, Zap, Plus, Trash2, UserCheck, Paperclip, Mic, Square, StickyNote, Tag as TagIcon, X, Volume2, VolumeX, Sparkles, Filter, Inbox, Clock, ArrowRightLeft, Lock } from "lucide-react";
 import { PenLine } from "lucide-react";
 import { Check, CheckCheck } from "lucide-react";
 import { ConversationTransferModal } from "@/components/admin/ConversationTransferModal";
@@ -29,6 +29,10 @@ type Conversation = {
   assigned_to: string | null;
   department_id: string | null;
   crm_transfer_pending?: boolean;
+  crm_card_id?: string;
+  locked?: boolean;
+  operator_name?: string | null;
+  department_name?: string | null;
   client_user_id: string | null;
   tags: string[] | null;
   internal_notes: string | null;
@@ -136,7 +140,19 @@ export default function AdminWhatsAppCRM() {
         }
         if (!data || data.length < pageSize) break;
       }
-      return [...byPhone.values()];
+      const visible = [...byPhone.values()];
+      const known = new Set(visible.map(c => c.crm_card_id));
+      for (let offset = 0; ; offset += pageSize) {
+        const { data, error } = await supabase.rpc("crm_wa_locked_cards" as any, { p_offset: offset, p_limit: pageSize });
+        if (error) throw error;
+        const rows = (data || []) as any[];
+        for (const c of rows) {
+          if (known.has(c.card_id)) continue;
+          visible.push({ phone: `locked:${c.card_id}`, crm_card_id: c.card_id, locked: true, contact_name: c.contact_name, assigned_to: c.assigned_to, department_id: c.department_id, operator_name: c.operator_name, department_name: c.department_name, status: c.status, crm_transfer_pending: c.crm_transfer_pending, last_message_at: c.last_message_at, last_message_preview: null, unread_count: 0, client_user_id: null, tags: null, internal_notes: null, avatar_url: null });
+        }
+        if (rows.length < pageSize) break;
+      }
+      return visible.sort((a,b) => (Date.parse(b.last_message_at) || 0) - (Date.parse(a.last_message_at) || 0));
     },
     refetchInterval: 15000,
     refetchIntervalInBackground: false,
@@ -149,7 +165,7 @@ export default function AdminWhatsAppCRM() {
     if (!conversations.length) return;
     const needs = conversations
       .filter((c) => {
-        if (cachedAvatarsRef.current.has(c.phone)) return false;
+        if (c.locked || cachedAvatarsRef.current.has(c.phone)) return false;
         const u = c.avatar_url || "";
         // Already cached in our storage? skip
         if (u.includes("/storage/v1/object/public/whatsapp-media/avatars/")) return false;
@@ -167,10 +183,12 @@ export default function AdminWhatsAppCRM() {
       .catch(() => {});
   }, [conversations, qc]);
 
+  const activeConversation = conversations.find(c => c.phone === selectedPhone && !c.locked);
+  const mayOpenThread = !!(operatorReady && activeConversation && (isAdmin || ((!activeConversation.assigned_to || activeConversation.assigned_to === me) && (!activeConversation.department_id || activeConversation.department_id === myDeptId))));
   const { data: messages = [], refetch: refetchMessages } = useQuery({
     queryKey: ["wa-messages", selectedPhone, me],
     queryFn: async () => {
-      if (!selectedPhone) return [];
+      if (!selectedPhone || !mayOpenThread) return [];
       const { data, error } = await supabase
         .from("whatsapp_messages")
         .select("id, phone, direction, from_me, body, message_type, media_url, status, created_at, sender_user_id, sender_department_id")
@@ -180,10 +198,18 @@ export default function AdminWhatsAppCRM() {
       if (error) throw error;
       return ((data || []) as Message[]).reverse();
     },
-    enabled: !!selectedPhone && !!me,
+    enabled: !!selectedPhone && !!me && mayOpenThread,
     refetchInterval: 5000,
     refetchIntervalInBackground: false,
   });
+
+  useEffect(() => {
+    if (!selectedPhone || loadingConvos || mayOpenThread) return;
+    const previousPhone = selectedPhone;
+    setSelectedPhone(null); setDraft(""); setNotesDraft(""); setTransferOpen(false); setLightboxUrl(null);
+    qc.removeQueries({ queryKey: ["wa-messages", previousPhone, me] });
+    toast.info("Este atendimento não está mais disponível para você.");
+  }, [selectedPhone, loadingConvos, mayOpenThread, me, qc]);
 
   // Backup sync: W-API sometimes does not deliver messages sent from the
   // cellphone/WhatsApp Web as webhook content. This lightweight poll imports
@@ -221,12 +247,12 @@ export default function AdminWhatsAppCRM() {
   }, []);
 
   useEffect(() => {
-    if (!selectedPhone) return;
+    if (!selectedPhone || !mayOpenThread) return;
     syncWapiHistory(selectedPhone);
     const timer = window.setInterval(() => syncWapiHistory(selectedPhone), 10000);
     return () => window.clearInterval(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedPhone]);
+  }, [selectedPhone, mayOpenThread]);
 
   // Team members (admins + moderators) for assignment
   const { data: team = [] } = useQuery({
@@ -385,7 +411,7 @@ export default function AdminWhatsAppCRM() {
     return { unread, open, resolvedToday, mineOpen };
   }, [conversations, me]);
 
-  const selectedConvo = conversations.find(c => c.phone === selectedPhone);
+  const selectedConvo = activeConversation;
   const assignedMember = team.find(t => t.user_id === selectedConvo?.assigned_to);
   const operatorDepartment = myDeptId ? deptMap.get(myDeptId) : undefined;
   const canSend = !!(operatorReady && me && myDeptId && selectedConvo?.assigned_to === me && selectedConvo?.department_id === myDeptId && !selectedConvo?.crm_transfer_pending);
@@ -865,17 +891,23 @@ export default function AdminWhatsAppCRM() {
             ) : (
               <div className="space-y-1">
                 {filteredConvos.map(c => {
-                  const unanswered = (c.unread_count || 0) > 0;
+                  const locked = !!c.locked || (!isAdmin && (!!c.assigned_to && c.assigned_to !== me || !!c.department_id && c.department_id !== myDeptId));
+                  const ownerName = c.operator_name || (c.assigned_to === me ? operatorName : c.assigned_to ? memberMap.get(c.assigned_to)?.full_name : null) || (c.assigned_to ? "Operador" : null);
+                  const departmentName = c.department_name || (c.department_id ? deptMap.get(c.department_id)?.name : null);
+                  const ownerLabel = [ownerName, departmentName].filter(Boolean).join(" | ");
+                  const unanswered = !locked && (c.unread_count || 0) > 0;
                   const selected = selectedPhone === c.phone;
                   const initials = getInitials(c.contact_name, c.phone);
                   return (
                   <button
                     key={c.phone}
-                    onClick={() => { if (selectedPhone !== c.phone) setDraft(""); setSelectedPhone(c.phone); }}
+                    aria-disabled={locked}
+                    title={locked ? `Atendimento reservado${ownerLabel ? ` a ${ownerLabel}` : ""}` : undefined}
+                    onClick={() => { if (locked) { toast.info(`Conversa em atendimento por ${ownerLabel || "outro operador"}. Somente o responsável ou um administrador pode abrir.`); return; } if (selectedPhone !== c.phone) setDraft(""); setSelectedPhone(c.phone); }}
                     className={`group relative w-full text-left p-3 rounded-[14px] transition-all duration-[180ms] flex gap-3 animate-fade-in ${
                       selected
                         ? "bg-[#1E2025] shadow-[0_6px_24px_-12px_rgba(0,0,0,0.7)]"
-                        : "hover:bg-white/[0.025] hover:-translate-y-[1px]"
+                        : locked ? "cursor-not-allowed opacity-75" : "hover:bg-white/[0.025] hover:-translate-y-[1px]"
                     }`}
                   >
                     {selected && (
@@ -909,7 +941,7 @@ export default function AdminWhatsAppCRM() {
                       </div>
                       <div className="flex items-center justify-between gap-2 mt-1">
                         <span className={`text-[12px] truncate ${unanswered ? "text-zinc-300" : "text-zinc-500"}`}>
-                          {c.last_message_preview || "—"}
+                          {locked ? "Conversa reservada" : c.last_message_preview || "—"}
                         </span>
                         <div className="flex items-center gap-1 shrink-0">
                           {c.status === "resolved" && <CheckCircle2 className="size-3 text-zinc-600" />}
@@ -921,7 +953,16 @@ export default function AdminWhatsAppCRM() {
                           )}
                         </div>
                       </div>
-                      {(c.tags && c.tags.length > 0) && (
+                      {c.assigned_to && (
+                        <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+                          <span className={`inline-flex max-w-full items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${locked ? "border-amber-500/20 bg-amber-500/10 text-amber-300" : "border-emerald-500/20 bg-emerald-500/10 text-emerald-300"}`}>
+                            {locked ? <Lock className="size-3 shrink-0" /> : <UserCheck className="size-3 shrink-0" />}
+                            <span className="truncate">{ownerLabel || "Operador"}</span>
+                          </span>
+                          <span className="text-[9.5px] text-zinc-500">{c.crm_transfer_pending ? "Aguardando aceite" : c.status === "resolved" ? "Resolvido" : "Em atendimento"}</span>
+                        </div>
+                      )}
+                      {!locked && (c.tags && c.tags.length > 0) && (
                         <div className="flex gap-1 mt-1.5 flex-wrap">
                           {c.tags.slice(0,3).map(tag => (
                             <span key={tag} className="text-[9.5px] px-1.5 py-0.5 rounded-full bg-white/[0.04] text-zinc-400 font-medium">
@@ -942,7 +983,7 @@ export default function AdminWhatsAppCRM() {
         {/* Thread panel */}
         <div className="rounded-[20px] flex flex-col overflow-hidden border border-white/[0.04] shadow-[0_2px_24px_-12px_rgba(0,0,0,0.6)]"
              style={{ background: "#17191D" }}>
-          {!selectedPhone ? (
+          {!selectedPhone || !mayOpenThread ? (
             <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
               <div className="size-16 rounded-2xl flex items-center justify-center mb-5"
                    style={{ background: "linear-gradient(135deg,#1E2025 0%,#181A1F 100%)" }}>
