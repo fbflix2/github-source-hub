@@ -4,7 +4,7 @@ import { NavLink, useLocation } from "react-router-dom";
 import { cn } from "@/lib/utils";
 import { supabase } from "@/integrations/supabase/client";
 import { useTeamChatNotifications } from "@/hooks/useTeamChatNotifications";
-import { normalizeAdminAllowedPaths } from "@/lib/admin-permissions";
+import { normalizeAdminAllowedPaths, isAdminFinancialPath } from "@/lib/admin-permissions";
 import { 
   LayoutDashboard, 
   Package, 
@@ -160,7 +160,7 @@ const allMenuItems: MenuItem[] = [
 export function AdminSidebar() {
   const [collapsed, setCollapsed] = useState(false);
   const [expandedMenus, setExpandedMenus] = useState<string[]>([]);
-  const [menuItems, setMenuItems] = useState<MenuItem[]>(allMenuItems);
+  const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const location = useLocation();
   const isWhatsAppCRM = location.pathname === "/admin/whatsapp-crm";
   const { hasUnread, unreadCount } = useTeamChatNotifications();
@@ -205,7 +205,7 @@ export function AdminSidebar() {
 
       if (!perms || !perms.allowed_paths || perms.allowed_paths.length === 0) {
         // No permissions set = show all (backwards compatible)
-        setMenuItems(allMenuItems);
+        setMenuItems(allMenuItems.filter(item => !isAdminFinancialPath(item.path)).map(item => item.subItems ? {...item, subItems:item.subItems.filter(sub => !isAdminFinancialPath(sub.path))} : item));
         return;
       }
 
@@ -215,11 +215,11 @@ export function AdminSidebar() {
       const filtered = allMenuItems
         .map(item => {
           if (item.subItems) {
-            const filteredSubs = item.subItems.filter(sub => allowed.has(sub.path));
+            const filteredSubs = item.subItems.filter(sub => allowed.has(sub.path) && !isAdminFinancialPath(sub.path));
             if (filteredSubs.length === 0) return null;
             return { ...item, subItems: filteredSubs };
           }
-          return allowed.has(item.path) ? item : null;
+          return allowed.has(item.path) && !isAdminFinancialPath(item.path) ? item : null;
         })
         .filter(Boolean) as MenuItem[];
 
