@@ -75,7 +75,7 @@ export default function AdminWhatsAppCRM() {
   const activePhoneRef=useRef<string|null>(null);
   activePhoneRef.current=selectedPhone;
   const audioBusy=useRef(false);
-  useEffect(()=>{setReplyTarget(null);setAudioDraft(null);},[selectedPhone]);
+  useEffect(()=>{setReplyTarget(null);setAudioDraft(null);setRecording(false);},[selectedPhone]);
   const [sending, setSending] = useState(false);
   const [editingMessage, setEditingMessage] = useState<Message | null>(null);
   const [editText, setEditText] = useState("");
@@ -625,7 +625,7 @@ export default function AdminWhatsAppCRM() {
   };
 
   const sendAttachment = async (file: File | Blob, suggestedName?: string) => {
-    if (!canSend || !selectedPhone) return;
+    if (!canSend || !selectedPhone || recording || audioDraft || uploading) return;
     const fileName = (file as File).name || suggestedName || `arquivo-${Date.now()}`;
     const fileType = file.type || "application/octet-stream";
     const isImage = fileType.startsWith("image/");
@@ -1286,7 +1286,7 @@ export default function AdminWhatsAppCRM() {
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={!canSend || uploading || recording}
+                  disabled={!canSend || uploading || recording || !!audioDraft}
                   title="Anexar imagem, áudio ou documento"
                   className="shrink-0 size-11 rounded-[14px] bg-[#0F1013] border border-white/[0.04] hover:border-white/[0.08] text-zinc-400 hover:text-white disabled:opacity-40 hover:-translate-y-[1px] active:scale-[0.98] transition-all duration-[180ms] flex items-center justify-center"
                 >
