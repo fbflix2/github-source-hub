@@ -36,9 +36,18 @@ export function formatBlocoContent(template: string | null, data: unknown, order
     nomeProduto: itemName || text(d.nomePerfil) || "Item",
   };
   if (template?.trim()) {
-    return template.replace(/\{\{([A-Za-z][A-Za-z0-9]*)\}\}/g, (match, key: string) =>
-      Object.prototype.hasOwnProperty.call(values, key) ? values[key] || "—" : match
-    );
+    const referenced = new Set<string>();
+    const rendered = template.replace(/\{\{([A-Za-z][A-Za-z0-9]*)\}\}/g, (match, key: string) => {
+      referenced.add(key);
+      return Object.prototype.hasOwnProperty.call(values, key) ? values[key] || "—" : match;
+    });
+    const supplemental = [
+      ["linkDocumento", "Documento"],
+      ["tempoPlataforma", "Tempo de Plataforma"],
+      ["statusAtual", "Status Atual"],
+      ["descricao", "Descrição"],
+    ].filter(([key]) => values[key] && !referenced.has(key)).map(([key,label]) => label + ": " + values[key]);
+    return supplemental.length ? rendered + "\n\n--- Informações adicionais ---\n" + supplemental.join("\n") : rendered;
   }
   const lines = [
     "=== " + values.nomeProduto + " ===", "Pedido: " + (values.pedido || "—"),
@@ -85,7 +94,20 @@ export function normalizeComboChild(value: unknown, index: number) {
 
 export function resolveComboChildren(children: unknown[], snapshot: unknown): ReturnType<typeof normalizeComboChild>[] {
   const source = children.length ? children : Array.isArray(snapshot) ? snapshot : [];
-  return source.filter(item => item && typeof item === "object" && !Array.isArray(item) && !record(item).deleted_at).map(normalizeComboChild);
+  const seen = new Set<string>();
+  return source
+    .filter(item => item && typeof item === "object" && !Array.isArray(item) && !record(item).deleted_at)
+    .map(normalizeComboChild)
+    .filter(child => {
+      if (!child.stockItemId) return true;
+      if (seen.has(child.stockItemId)) return false;
+      seen.add(child.stockItemId);
+      return true;
+    })
+    .sort((a, b) => {
+      const ai = Number(a.data._comboIndex), bi = Number(b.data._comboIndex);
+      return Number.isInteger(ai) && ai > 0 && Number.isInteger(bi) && bi > 0 ? ai - bi : 0;
+    });
 }
 
 export function safeBlockName(value: unknown, fallback = "item"): string {
