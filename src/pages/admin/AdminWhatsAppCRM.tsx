@@ -78,6 +78,9 @@ export default function AdminWhatsAppCRM() {
   const [operatorLoaded, setOperatorLoaded] = useState(false);
   const [claiming, setClaiming] = useState(false);
   const [deptFilter, setDeptFilter] = useState("all");
+  const [transferCount, setTransferCount] = useState(0);
+  const seenTransfers = useRef(new Set<string>());
+  const operatorStart = useRef(new Date().toISOString());
   const [transferOpen, setTransferOpen] = useState(false);
   const [signature, setSignature] = useState<string>("");
   const [signatureDraft, setSignatureDraft] = useState<string>("");
@@ -261,6 +264,29 @@ export default function AdminWhatsAppCRM() {
     return null;
   };
 
+  const { data: receivedTransfers = [] } = useQuery({
+    queryKey: ["wa-received-transfers", me, myDeptId],
+    enabled: operatorReady && !!me && !!myDeptId,
+    queryFn: async () => {
+      const { data, error } = await supabase.from("conversation_transfers" as any)
+        .select("id,conversation_phone,to_user_id,to_department_id,created_by,created_at")
+        .eq("kind", "whatsapp").eq("to_department_id", myDeptId!)
+        .gte("created_at", operatorStart.current).order("created_at", { ascending: false }).limit(100);
+      if (error) throw error;
+      return ((data || []) as any[]).filter(t => (!t.to_user_id || t.to_user_id === me) && t.created_by !== me);
+    },
+    staleTime: 0, refetchInterval: 15000, refetchIntervalInBackground: false,
+  });
+  useEffect(() => {
+    const fresh = receivedTransfers.filter(t => !seenTransfers.current.has(t.id));
+    if (!fresh.length) return;
+    fresh.forEach(t => seenTransfers.current.add(t.id));
+    setTransferCount(n => n + fresh.length);
+    toast.info(`${fresh.length} atendimento(s) transferido(s) para seu departamento`);
+    if (soundOn) playPing();
+    qc.invalidateQueries({ queryKey: ["wa-conversations"] });
+  }, [receivedTransfers, soundOn, qc]);
+
   // Quick replies
   const { data: quickReplies = [], refetch: refetchQr } = useQuery({
     queryKey: ["wa-quick-replies"],
@@ -413,16 +439,10 @@ export default function AdminWhatsAppCRM() {
     refetchQr();
   };
 
-  // Count how many outgoing messages the current attendant has already sent
-  // in the selected conversation. The signature should only be prepended
-  // to the first 2 messages of each attendant (so when a chat is
-  // transferred, the new attendant also identifies themselves in their
-  // first 2 replies).
-
+  // Automatic signature follows the authenticated operator and department.
   const appendSignature = (text: string): string => {
     const sig = operatorName && operatorDepartment ? `${operatorName} | ${operatorDepartment.name}` : "";
     if (!sig) return text;
-    // Only on the first 2 messages from this attendant in this convo
     // Identify the operator on every text reply, including after transfers.
     const trimmedText = text.trimStart();
     // Avoid double-prepending if user kept it in the draft
@@ -728,6 +748,7 @@ export default function AdminWhatsAppCRM() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => { setDeptFilter("mine"); setStatusFilter("open"); setAssignFilter("all"); setTagFilter(""); setSearch(""); setTransferCount(0); }}><ArrowRightLeft className="size-3.5 mr-1" /> Transferências {transferCount > 0 && <Badge className="ml-1">{transferCount}</Badge>}</Button>
           <span className="text-xs text-zinc-400">{operatorReady ? `${operatorName} | ${operatorDepartment?.name}` : "Operador não iniciado"}</span>
           <button
             onClick={() => setSoundOn(s => !s)}
@@ -1129,19 +1150,9 @@ export default function AdminWhatsAppCRM() {
                   <div className="flex items-center gap-1.5 min-w-0">
                     <PenLine className="size-3 shrink-0" />
                     <span className="shrink-0">Assinatura:</span>
-                    {signature ? (
-                      <span className="truncate text-zinc-300 font-medium">{signature}</span>
-                    ) : (
-                      <span className="italic">não configurada</span>
-                    )}
+                    <span className="truncate text-zinc-300 font-medium">{operatorName && operatorDepartment ? `${operatorName} | ${operatorDepartment.name}` : "não configurada"}</span>
                   </div>
-                  <button
-                    type="button"
-                    className="h-6 px-2 text-[11px] rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.04] transition-colors"
-                    onClick={() => { setSignatureDraft(signature); setSignatureOpen(true); }}
-                  >
-                    {signature ? "Editar" : "Definir"}
-                  </button>
+                  <span className="text-zinc-500">Automática</span>
                 </div>
                 {quickReplies.length > 0 && (
                   <div className="flex gap-1.5 flex-wrap">
