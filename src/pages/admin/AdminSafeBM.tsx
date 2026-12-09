@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
+import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -225,6 +226,8 @@ function SafeBmNoticeDialog({ vault, onClose }: { vault: SafeBmVault; onClose: (
 }
 
 export default function AdminSafeBM() {
+  const {role} = useAdminAuth();
+  const canViewFinance = role === "admin";
   const [vaults, setVaults] = useState<SafeBmVault[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -636,7 +639,7 @@ export default function AdminSafeBM() {
     <div className="space-y-6">
       {/* ───── TOP METRIC CARDS ───── */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="bg-[hsl(var(--card))] border-border overflow-hidden">
+        {canViewFinance && (<Card className="bg-[hsl(var(--card))] border-border overflow-hidden">
           <CardContent className="p-5">
             <div className="flex items-start justify-between mb-3">
               <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
@@ -654,7 +657,7 @@ export default function AdminSafeBM() {
               <div className="h-1 rounded-full bg-primary" style={{ width: `${Math.min(100, (mrr / 15000) * 100)}%` }} />
             </div>
           </CardContent>
-        </Card>
+        </Card>)}
 
         <Card className="bg-[hsl(var(--card))] border-border overflow-hidden">
           <CardContent className="p-5">
@@ -688,7 +691,7 @@ export default function AdminSafeBM() {
           </CardContent>
         </Card>
 
-        <Card className="bg-[hsl(var(--card))] border-border overflow-hidden">
+        {canViewFinance && (<Card className="bg-[hsl(var(--card))] border-border overflow-hidden">
           <CardContent className="p-5">
             <div className="flex items-start justify-between mb-3">
               <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
@@ -704,7 +707,7 @@ export default function AdminSafeBM() {
               </div>
             )}
           </CardContent>
-        </Card>
+        </Card>)}
       </div>
 
       {heldVaults.length > 0 && (
