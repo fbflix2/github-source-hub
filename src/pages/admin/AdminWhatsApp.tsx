@@ -94,12 +94,14 @@ function useLogs(search: string, eventFilter: string) {
 }
 
 async function callWapi(action: string, payload: Record<string, any>) {
+  const { data: { session }, error } = await supabase.auth.getSession();
+  if (error || !session?.access_token) throw new Error("Sessão administrativa expirada");
   const projectId = import.meta.env.VITE_SUPABASE_PROJECT_ID;
   const res = await fetch(`https://${projectId}.supabase.co/functions/v1/wapi-send`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
+      Authorization: `Bearer ${session.access_token}`,
     },
     body: JSON.stringify({ action, ...payload }),
   });
