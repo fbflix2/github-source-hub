@@ -6,6 +6,7 @@ interface MigrationStats {
   migrated: number;
   direct_registrations: number;
   complete_profiles: number;
+  review?: number;
 }
 
 interface Props {
@@ -19,8 +20,9 @@ function pct(value: number, total: number) {
 
 export default function MigrationStatsCards({ stats }: Props) {
   const partial = stats.total_users - stats.complete_profiles;
-  const migratedPct = stats.total_users > 0 ? (stats.migrated / stats.total_users) * 100 : 0;
-  const pendingPct = stats.total_users > 0 ? (stats.pending / stats.total_users) * 100 : 0;
+  const legacyTotal = stats.migrated + stats.pending + (stats.review || 0);
+  const migratedPct = legacyTotal > 0 ? (stats.migrated / legacyTotal) * 100 : 0;
+  const pendingPct = legacyTotal > 0 ? (stats.pending / legacyTotal) * 100 : 0;
 
   const cards = [
     {
@@ -35,7 +37,7 @@ export default function MigrationStatsCards({ stats }: Props) {
     {
       label: "Pendentes",
       value: stats.pending,
-      sub: `${pct(stats.pending, stats.total_users)}% do total`,
+      sub: `${pct(stats.pending, legacyTotal)}% da base antiga`,
       icon: Clock,
       color: "text-amber-400",
       border: "border-amber-500/20",
@@ -44,7 +46,7 @@ export default function MigrationStatsCards({ stats }: Props) {
     {
       label: "Migrados",
       value: stats.migrated,
-      sub: `${pct(stats.migrated, stats.total_users)}% do total`,
+      sub: `${pct(stats.migrated, legacyTotal)}% da base antiga`,
       icon: CheckCircle2,
       color: "text-emerald-400",
       border: "border-emerald-500/20",
@@ -97,9 +99,9 @@ export default function MigrationStatsCards({ stats }: Props) {
       {/* Migration progress: migrated vs pending */}
       <div className="rounded-xl border border-border bg-muted/20 p-4">
         <div className="flex items-center justify-between mb-2">
-          <span className="text-sm font-semibold text-foreground">Progresso da Migração</span>
+          <span className="text-sm font-semibold text-foreground">Progresso da Migração — base antiga</span>
           <span className="text-sm font-bold text-emerald-400">
-            {stats.migrated} migrados / {stats.pending} pendentes
+            {stats.migrated} migrados / {stats.pending} pendentes{(stats.review || 0) > 0 ? ` / ${stats.review} em revisão` : ""}
           </span>
         </div>
         <div className="h-3 w-full rounded-full bg-muted overflow-hidden flex">
