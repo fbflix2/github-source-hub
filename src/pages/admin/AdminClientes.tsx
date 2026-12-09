@@ -1,3 +1,4 @@
+import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { Users, Wallet, CheckCircle, Search, LogIn, KeyRound, Pencil, ChevronLeft, ChevronRight, UserPlus, TrendingUp, Minus, X, Ban, Clock, Loader2, Mail, Phone, UserRound, DollarSign, Upload, Download, BadgeCheck, LayoutGrid, List, Star, Trash2, AlertTriangle } from "lucide-react";
@@ -35,6 +36,8 @@ type FilterType = "all" | "subscribers" | "with-balance" | "blocked";
 const ITEMS_PER_PAGE = 12;
 
 export default function AdminClientes() {
+  const {role,loading:roleLoading} = useAdminAuth();
+  const canViewFinance = role === "admin";
   const navigate = useNavigate();
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [searchTerm, setSearchTerm] = useState("");
@@ -64,8 +67,8 @@ export default function AdminClientes() {
   const [recentOrders, setRecentOrders] = useState<{user_id: string; total: number}[]>([]);
 
   useEffect(() => {
-    fetchClients();
-  }, []);
+    if (!roleLoading && role) fetchClients();
+  }, [roleLoading, role]);
 
   const fetchClients = async () => {
     setLoading(true);
@@ -78,7 +81,7 @@ export default function AdminClientes() {
     while (hasMore) {
       const { data, error } = await supabase
         .from("profiles")
-        .select("*")
+        .select(canViewFinance ? "*" : "id,user_id,full_name,email,phone,status,avatar_url,created_at,first_login_at,cpf,birth_date,rua,numero,bairro,cidade,estado,cep")
         .order("created_at", { ascending: false })
         .range(from, from + pageSize - 1);
       if (error || !data || data.length === 0) {
@@ -142,7 +145,7 @@ export default function AdminClientes() {
         full_name: p.full_name,
         email: authUsers.get(p.user_id)?.email || p.email || "",
         phone: p.phone,
-        balance: p.balance ?? 0,
+        balance: canViewFinance ? p.balance ?? 0 : 0,
         status: p.status ?? "active",
         avatar_url: p.avatar_url,
         created_at: p.created_at,
@@ -182,12 +185,12 @@ export default function AdminClientes() {
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
     const { data: recentOrdData } = await supabase
       .from("orders")
-      .select("user_id, total, status")
+      .select(canViewFinance ? "user_id, total, status" : "user_id, status")
       .in("status", ["completed", "delivered"])
       .gte("created_at", thirtyDaysAgo.toISOString());
 
     const recent = recentOrdData || [];
-    setRecentOrders(recent.map(o => ({ user_id: o.user_id, total: Number(o.total) })));
+    setRecentOrders(recent.map(o => ({ user_id: o.user_id, total: canViewFinance ? Number((o as any).total) : 0 })));
     const activeUserIds = new Set(recent.map(o => o.user_id));
     setActiveClients(activeUserIds.size);
 
@@ -347,10 +350,10 @@ export default function AdminClientes() {
               <Upload className="w-4 h-4" />
               Importar
             </Button>
-            <Button onClick={() => setShowExport(true)} variant="outline" className="border-white/10 text-white/70 hover:text-white hover:bg-white/10 px-3 md:px-4 py-2.5 md:py-3 h-auto rounded-xl font-bold flex items-center gap-2 flex-1 md:flex-none justify-center text-sm">
+            {canViewFinance && (<Button onClick={() => setShowExport(true)} variant="outline" className="border-white/10 text-white/70 hover:text-white hover:bg-white/10 px-3 md:px-4 py-2.5 md:py-3 h-auto rounded-xl font-bold flex items-center gap-2 flex-1 md:flex-none justify-center text-sm">
               <Download className="w-4 h-4" />
               Exportar
-            </Button>
+            </Button>)}
             <Button onClick={() => setShowNewClient(true)} className="bg-primary hover:bg-primary/80 text-white px-4 md:px-6 py-2.5 md:py-3 h-auto rounded-xl font-bold flex items-center gap-2 shadow-[0_0_20px_rgba(249,6,6,0.4)] transition-all hover:scale-105 w-full md:w-auto justify-center text-sm">
               <UserPlus className="w-5 h-5" />
               Novo Cliente
@@ -375,7 +378,7 @@ export default function AdminClientes() {
             </div>
           </div>
 
-          <div className="bg-[rgba(30,15,15,0.4)] backdrop-blur-xl border border-white/[0.08] p-4 rounded-2xl flex items-center justify-between group shadow-[0_4px_30px_rgba(0,0,0,0.5)]">
+          {canViewFinance && (<div className="bg-[rgba(30,15,15,0.4)] backdrop-blur-xl border border-white/[0.08] p-4 rounded-2xl flex items-center justify-between group shadow-[0_4px_30px_rgba(0,0,0,0.5)]">
             <div className="flex flex-col gap-1">
               <p className="text-white/60 text-xs font-medium uppercase tracking-wider">Clientes com Saldo</p>
               <h3 className="text-2xl font-black text-white group-hover:text-primary transition-colors">
@@ -385,7 +388,7 @@ export default function AdminClientes() {
             <div className="size-11 rounded-full bg-white/5 flex items-center justify-center border border-white/10">
               <Wallet className="w-5 h-5 text-white/80" />
             </div>
-          </div>
+          </div>)}
 
           <div className="bg-[rgba(30,15,15,0.4)] backdrop-blur-xl border border-white/[0.08] p-4 rounded-2xl flex items-center justify-between group shadow-[0_4px_30px_rgba(0,0,0,0.5)]">
             <div className="flex flex-col gap-1">
@@ -434,7 +437,7 @@ export default function AdminClientes() {
               { key: "subscribers" as FilterType, label: "Assinantes" },
               { key: "with-balance" as FilterType, label: "Com Saldo" },
               { key: "blocked" as FilterType, label: "Bloqueados" },
-            ].map((filter) => (
+            ].filter(filter => canViewFinance || filter.key !== "with-balance").map((filter) => (
               <Button
                 key={filter.key}
                 onClick={() => setActiveFilter(filter.key)}
@@ -540,12 +543,12 @@ export default function AdminClientes() {
 
               {/* Balance and Actions */}
               <div className="flex items-end justify-between mt-auto" onClick={(e) => e.stopPropagation()}>
-                <div>
+                {canViewFinance && (<div>
                   <p className="text-[10px] uppercase tracking-wider text-white/40 font-bold mb-1">Saldo Atual</p>
                   <p className={`text-xl font-black tracking-tight ${client.balance > 0 ? "text-emerald-400" : "text-white/50"}`}>
                     R$ {formatCurrency(client.balance)}
                   </p>
-                </div>
+                </div>)}
                 <div className="flex gap-1.5">
                   <button
                     onClick={() => handleImpersonate(client.user_id)}
@@ -558,9 +561,9 @@ export default function AdminClientes() {
                   <button onClick={() => setResetClient(client)} className="size-8 flex items-center justify-center rounded-lg bg-white/5 hover:bg-white/10 text-white/70 hover:text-primary border border-white/5 transition-all" title="Resetar Senha">
                     <KeyRound className="w-3.5 h-3.5" />
                   </button>
-                  <button onClick={() => setBalanceClient(client)} className="size-8 flex items-center justify-center rounded-lg bg-white/5 hover:bg-white/10 text-white/70 hover:text-green-400 border border-white/5 transition-all" title="Ajustar Saldo">
+                  {canViewFinance && (<button onClick={() => setBalanceClient(client)} className="size-8 flex items-center justify-center rounded-lg bg-white/5 hover:bg-white/10 text-white/70 hover:text-green-400 border border-white/5 transition-all" title="Ajustar Saldo">
                     <DollarSign className="w-3.5 h-3.5" />
-                  </button>
+                  </button>)}
                   <button onClick={() => setEditClient(client)} className="size-8 flex items-center justify-center rounded-lg bg-primary/20 hover:bg-primary text-primary hover:text-white border border-primary/20 transition-all" title="Editar">
                     <Pencil className="w-3.5 h-3.5" />
                   </button>
@@ -581,7 +584,7 @@ export default function AdminClientes() {
                   <th className="text-left text-[10px] uppercase tracking-wider text-white/40 font-bold px-4 py-3">Cliente</th>
                   <th className="text-left text-[10px] uppercase tracking-wider text-white/40 font-bold px-4 py-3 hidden md:table-cell">Contato</th>
                   <th className="text-left text-[10px] uppercase tracking-wider text-white/40 font-bold px-4 py-3 hidden lg:table-cell">Status</th>
-                  <th className="text-right text-[10px] uppercase tracking-wider text-white/40 font-bold px-4 py-3">Saldo</th>
+                  {canViewFinance && (<th className="text-right text-[10px] uppercase tracking-wider text-white/40 font-bold px-4 py-3">Saldo</th>)}
                   <th className="text-right text-[10px] uppercase tracking-wider text-white/40 font-bold px-4 py-3">Ações</th>
                 </tr>
               </thead>
@@ -619,11 +622,11 @@ export default function AdminClientes() {
                     <td className="px-4 py-3 hidden lg:table-cell">
                       {getStatusBadge(client)}
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    {canViewFinance && (<td className="px-4 py-3 text-right">
                       <span className={`text-sm font-bold ${client.balance > 0 ? "text-primary" : "text-white/50"}`}>
                         R$ {formatCurrency(client.balance)}
                       </span>
-                    </td>
+                    </td>)}
                     <td className="px-4 py-3">
                       <div className="flex gap-1 justify-end">
                         <button
@@ -637,9 +640,9 @@ export default function AdminClientes() {
                         <button onClick={() => setResetClient(client)} className="size-7 flex items-center justify-center rounded-md bg-white/5 hover:bg-white/10 text-white/70 hover:text-primary border border-white/5 transition-all" title="Resetar Senha">
                           <KeyRound className="w-3 h-3" />
                         </button>
-                        <button onClick={() => setBalanceClient(client)} className="size-7 flex items-center justify-center rounded-md bg-white/5 hover:bg-white/10 text-white/70 hover:text-green-400 border border-white/5 transition-all" title="Ajustar Saldo">
+                        {canViewFinance && (<button onClick={() => setBalanceClient(client)} className="size-7 flex items-center justify-center rounded-md bg-white/5 hover:bg-white/10 text-white/70 hover:text-green-400 border border-white/5 transition-all" title="Ajustar Saldo">
                           <DollarSign className="w-3 h-3" />
-                        </button>
+                        </button>)}
                         <button onClick={() => setEditClient(client)} className="size-7 flex items-center justify-center rounded-md bg-primary/20 hover:bg-primary text-primary hover:text-white border border-primary/20 transition-all" title="Editar">
                           <Pencil className="w-3 h-3" />
                         </button>
@@ -731,7 +734,7 @@ export default function AdminClientes() {
         client={resetClient}
       />
       <AdjustBalanceModal
-        open={!!balanceClient}
+        open={canViewFinance && !!balanceClient}
         onClose={() => setBalanceClient(null)}
         client={balanceClient}
         onUpdate={fetchClients}
@@ -742,7 +745,7 @@ export default function AdminClientes() {
         onImported={fetchClients}
       />
       <ExportClientsModal
-        open={showExport}
+        open={canViewFinance && showExport}
         onClose={() => setShowExport(false)}
       />
       <NewClientModal
