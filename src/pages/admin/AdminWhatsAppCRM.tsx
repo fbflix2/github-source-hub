@@ -124,24 +124,22 @@ export default function AdminWhatsAppCRM() {
     queryKey: ["wa-conversations", me, myDeptId],
     enabled: !!me,
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("whatsapp_conversations")
-        .select("*")
-        .order("last_message_at", { ascending: false })
-        .limit(200);
-      if (error) throw error;
-      // Include pending transfers even if an old conversation is outside the recent inbox.
-      let pending: Conversation[] = [];
-      if (myDeptId && me) {
-        const result = await supabase.from("whatsapp_conversations").select("*").eq("department_id", myDeptId).eq("crm_transfer_pending" as any, true).eq("status", "open").or(`assigned_to.is.null,assigned_to.eq.${me}`).order("updated_at", { ascending: false }).limit(1000);
-        if (result.error) throw result.error;
-        pending = (result.data || []) as Conversation[];
+      const byPhone = new Map<string, Conversation>();
+      const pageSize = 500;
+      for (let from = 0; ; from += pageSize) {
+        const { data, error } = await supabase.from("whatsapp_conversations")
+          .select("*").order("last_message_at", { ascending: false }).order("phone", { ascending: true })
+          .range(from, from + pageSize - 1);
+        if (error) throw error;
+        for (const c of (data || []) as Conversation[]) {
+          if (!byPhone.has(c.phone)) byPhone.set(c.phone, c);
+        }
+        if (!data || data.length < pageSize) break;
       }
-      const merged = new Map<string, Conversation>();
-      [...pending, ...((data || []) as Conversation[])].forEach(c => { if (!merged.has(c.phone)) merged.set(c.phone,c); });
-      return Array.from(merged.values());
+      return [...byPhone.values()];
     },
     refetchInterval: 15000,
+    refetchIntervalInBackground: false,
   });
 
   // Definitive avatar caching: rehost WhatsApp CDN photos (and fetch missing ones
@@ -170,20 +168,21 @@ export default function AdminWhatsAppCRM() {
   }, [conversations, qc]);
 
   const { data: messages = [], refetch: refetchMessages } = useQuery({
-    queryKey: ["wa-messages", selectedPhone],
+    queryKey: ["wa-messages", selectedPhone, me],
     queryFn: async () => {
       if (!selectedPhone) return [];
       const { data, error } = await supabase
         .from("whatsapp_messages")
         .select("id, phone, direction, from_me, body, message_type, media_url, status, created_at, sender_user_id, sender_department_id")
         .eq("phone", selectedPhone)
-        .order("created_at", { ascending: true })
+        .order("created_at", { ascending: false }).order("id", { ascending: false })
         .limit(500);
       if (error) throw error;
-      return data as Message[];
+      return ((data || []) as Message[]).reverse();
     },
-    enabled: !!selectedPhone,
+    enabled: !!selectedPhone && !!me,
     refetchInterval: 5000,
+    refetchIntervalInBackground: false,
   });
 
   // Backup sync: W-API sometimes does not deliver messages sent from the
