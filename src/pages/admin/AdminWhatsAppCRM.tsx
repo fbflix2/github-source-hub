@@ -58,6 +58,9 @@ type TeamMemberFull = TeamMember & { department_id: string | null };
 type Department = { id: string; name: string; color: string | null };
 type QuickReply = { id: string; shortcut: string; body: string };
 
+// Display label only; the real department continues to control CRM routing.
+const FBFLIX_SIGNATURE_ADMIN_ID = "51d84540-066d-4f6d-b06b-a4c6156474c3";
+
 export default function AdminWhatsAppCRM() {
   const qc = useQueryClient();
   const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
@@ -295,6 +298,7 @@ export default function AdminWhatsAppCRM() {
     const member = uid ? memberMap.get(uid) : undefined;
     const dept = did ? deptMap.get(did) : (member?.department_id ? deptMap.get(member.department_id) : undefined);
     const name = member?.full_name?.trim().split(/\s+/)[0];
+    if (name && uid === FBFLIX_SIGNATURE_ADMIN_ID) return `${name} | Fbflix`;
     if (name && dept?.name) return `${name} | ${dept.name}`;
     if (name) return name;
     if (dept?.name) return dept.name;
@@ -414,6 +418,7 @@ export default function AdminWhatsAppCRM() {
   const selectedConvo = activeConversation;
   const assignedMember = team.find(t => t.user_id === selectedConvo?.assigned_to);
   const operatorDepartment = myDeptId ? deptMap.get(myDeptId) : undefined;
+  const signatureDepartment = isAdmin && me === FBFLIX_SIGNATURE_ADMIN_ID ? "Fbflix" : operatorDepartment?.name;
   const canSend = !!(operatorReady && me && myDeptId && selectedConvo?.assigned_to === me && selectedConvo?.department_id === myDeptId && !selectedConvo?.crm_transfer_pending);
   const handleClaim = async () => {
     if (!operatorReady || !selectedPhone || claiming) return;
@@ -465,7 +470,7 @@ export default function AdminWhatsAppCRM() {
 
   // Automatic signature follows the authenticated operator and department.
   const appendSignature = (text: string): string => {
-    const sig = operatorName && operatorDepartment ? `*${operatorName.trim().split(/\s+/)[0]}* | ${operatorDepartment.name}` : "";
+    const sig = operatorName && signatureDepartment ? `*${operatorName.trim().split(/\s+/)[0]}* | ${signatureDepartment}` : "";
     if (!sig) return text;
     // Identify the operator on every text reply, including after transfers.
     const trimmedText = text.trimStart();
@@ -1189,7 +1194,7 @@ export default function AdminWhatsAppCRM() {
                   <div className="flex items-center gap-1.5 min-w-0">
                     <PenLine className="size-3 shrink-0" />
                     <span className="shrink-0">Assinatura:</span>
-                    <span className="truncate text-zinc-300">{operatorName && operatorDepartment ? <><strong>{operatorName.trim().split(/\s+/)[0]}</strong> | {operatorDepartment.name}</> : "não configurada"}</span>
+                    <span className="truncate text-zinc-300">{operatorName && signatureDepartment ? <><strong>{operatorName.trim().split(/\s+/)[0]}</strong> | {signatureDepartment}</> : "não configurada"}</span>
                   </div>
                   <span className="text-zinc-500">Automática</span>
                 </div>
