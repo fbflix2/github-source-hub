@@ -311,7 +311,8 @@ export default function AdminWhatsAppCRM() {
     return null;
   };
 
-  const pendingTransfers = useMemo(() => conversations.filter(c => c.crm_transfer_pending && c.status === "open" && c.department_id === myDeptId && (!c.assigned_to || c.assigned_to === me)), [conversations, myDeptId, me]);
+  const isBrandAdmin = isAdmin && me === FBFLIX_SIGNATURE_ADMIN_ID;
+  const pendingTransfers = useMemo(() => conversations.filter(c => c.crm_transfer_pending && c.status === "open" && c.department_id === myDeptId && (isBrandAdmin ? c.assigned_to === me : (!c.assigned_to || c.assigned_to === me))), [conversations, myDeptId, me, isBrandAdmin]);
   const transferCount = pendingTransfers.length;
   useEffect(() => {
     if (!operatorReady) return;
@@ -383,19 +384,20 @@ export default function AdminWhatsAppCRM() {
 
   // Mark as read when opening
   useEffect(() => {
-    if (!selectedPhone || !me || !operatorReady || !myDeptId) return;
-    supabase.from("whatsapp_conversations").update({ unread_count: 0 }).eq("phone", selectedPhone).eq("assigned_to", me).eq("department_id", myDeptId)
+    if (!selectedPhone || !me || !operatorReady || (!myDeptId && !isBrandAdmin)) return;
+    const query = supabase.from("whatsapp_conversations").update({ unread_count: 0 }).eq("phone", selectedPhone).eq("assigned_to", me);
+    (myDeptId ? query.eq("department_id", myDeptId) : query.is("department_id", null))
       .then(({ error }) => { if (!error) qc.invalidateQueries({ queryKey: ["wa-conversations"] }); });
-  }, [selectedPhone, qc, me, operatorReady, myDeptId]);
+  }, [selectedPhone, qc, me, operatorReady, myDeptId, isBrandAdmin]);
 
   const filteredConvos = useMemo(() => {
     let list = conversations;
     if (statusFilter !== "all") list = list.filter(c => c.status === statusFilter);
     if (assignFilter === "mine" && me) list = list.filter(c => c.assigned_to === me);
     if (assignFilter === "unassigned") list = list.filter(c => !c.assigned_to);
-    if (deptFilter === "mine") list = list.filter(c => !!myDeptId && c.department_id === myDeptId);
+    if (deptFilter === "mine") list = list.filter(c => isBrandAdmin ? c.assigned_to === me : !!myDeptId && c.department_id === myDeptId);
     if (deptFilter === "transfers") list = list.filter(c => pendingTransfers.some(t => t.phone === c.phone));
-    if (deptFilter === "queue") list = list.filter(c => !c.assigned_to && (!c.department_id || c.department_id === myDeptId));
+    if (deptFilter === "queue") list = list.filter(c => !c.assigned_to && (isBrandAdmin || !c.department_id || c.department_id === myDeptId));
     if (tagFilter) list = list.filter(c => (c.tags || []).includes(tagFilter));
     if (!search) return list;
     const q = search.toLowerCase();
@@ -404,7 +406,7 @@ export default function AdminWhatsAppCRM() {
       (c.contact_name || "").toLowerCase().includes(q) ||
       (c.last_message_preview || "").toLowerCase().includes(q)
     );
-  }, [conversations, search, statusFilter, assignFilter, tagFilter, me, deptFilter, myDeptId, pendingTransfers]);
+  }, [conversations, search, statusFilter, assignFilter, tagFilter, me, deptFilter, myDeptId, pendingTransfers, isBrandAdmin]);
 
   const allTags = useMemo(() => {
     const s = new Set<string>();
@@ -425,7 +427,7 @@ export default function AdminWhatsAppCRM() {
   const assignedMember = team.find(t => t.user_id === selectedConvo?.assigned_to);
   const operatorDepartment = myDeptId ? deptMap.get(myDeptId) : undefined;
   const signatureDepartment = isAdmin && me === FBFLIX_SIGNATURE_ADMIN_ID ? "Fbflix" : operatorDepartment?.name;
-  const canSend = !!(operatorReady && me && myDeptId && selectedConvo?.assigned_to === me && selectedConvo?.department_id === myDeptId && !selectedConvo?.crm_transfer_pending);
+  const canSend = !!(operatorReady && me && (myDeptId || isBrandAdmin) && selectedConvo?.assigned_to === me && selectedConvo?.department_id === myDeptId && !selectedConvo?.crm_transfer_pending);
   const mayEditMessage = (m: Message) => mayOpenThread && m.from_me && m.direction === "out" && m.message_type === "text" && !!m.wapi_message_id && !!m.body && ["sent","delivered","read"].includes(m.status || "") && Date.now()-Date.parse(m.created_at)<15*60*1000 && (isAdmin || (canSend && m.sender_user_id === me));
   const saveMessageEdit = async () => {
     if (!editingMessage || !mayEditMessage(editingMessage) || !editText.trim() || editText.trim()===editingMessage.body || editBusy.current) return;
@@ -457,11 +459,12 @@ export default function AdminWhatsAppCRM() {
   };
 
   const updateConvo = async (patch: Partial<Conversation>) => {
-    if (!canSend || !selectedPhone || !me || !myDeptId) return;
-    const { error } = await supabase
+    if (!canSend || !selectedPhone || !me || (!myDeptId && !isBrandAdmin)) return;
+    const query = supabase
       .from("whatsapp_conversations")
       .update({ ...patch, updated_at: new Date().toISOString() })
-      .eq("phone", selectedPhone).eq("assigned_to", me).eq("department_id", myDeptId);
+      .eq("phone", selectedPhone).eq("assigned_to", me);
+    const { error } = await (myDeptId ? query.eq("department_id", myDeptId) : query.is("department_id", null));
     if (error) { toast.error(error.message); return; }
     refetchConvos();
   };
@@ -792,8 +795,8 @@ export default function AdminWhatsAppCRM() {
       <Dialog open={!operatorReady} onOpenChange={() => {}}>
         <DialogContent className="max-w-sm" onEscapeKeyDown={e => e.preventDefault()} onPointerDownOutside={e => e.preventDefault()}>
           <DialogHeader><DialogTitle>Entrada do operador</DialogTitle></DialogHeader>
-          <div className="space-y-3 text-sm"><p>Confirme sua identidade de atendimento vinculada ao login administrativo.</p><p className="font-semibold">{operatorName || "Identificando operador..."}</p><p className="text-muted-foreground">{operatorDepartment?.name || "Sem departamento configurado"}</p>{operatorLoaded && !operatorDepartment && <p className="text-amber-500">Solicite ao administrador a vinculação a um departamento.</p>}</div>
-          <DialogFooter><Button variant="outline" onClick={() => window.location.assign("/admin")}>Voltar</Button><Button disabled={!operatorLoaded || !operatorName || !operatorDepartment || !me} onClick={() => setOperatorReady(true)}>Iniciar atendimento</Button></DialogFooter>
+          <div className="space-y-3 text-sm"><p>Confirme sua identidade de atendimento vinculada ao login administrativo.</p><p className="font-semibold">{operatorName || "Identificando operador..."}</p><p className="text-muted-foreground">{signatureDepartment || "Sem departamento configurado"}</p>{operatorLoaded && !operatorDepartment && !isBrandAdmin && <p className="text-amber-500">Solicite ao administrador a vinculação a um departamento.</p>}</div>
+          <DialogFooter><Button variant="outline" onClick={() => window.location.assign("/admin")}>Voltar</Button><Button disabled={!operatorLoaded || !operatorName || (!operatorDepartment && !isBrandAdmin) || !me} onClick={() => setOperatorReady(true)}>Iniciar atendimento</Button></DialogFooter>
         </DialogContent>
       </Dialog>
       {/* Top bar */}
@@ -810,7 +813,7 @@ export default function AdminWhatsAppCRM() {
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => { setDeptFilter("transfers"); setStatusFilter("open"); setAssignFilter("all"); setTagFilter(""); setSearch(""); }}><ArrowRightLeft className="size-3.5 mr-1" /> Transferências {transferCount > 0 && <Badge className="ml-1">{transferCount}</Badge>}</Button>
-          <span className="text-xs text-zinc-400">{operatorReady ? `${operatorName} | ${operatorDepartment?.name}` : "Operador não iniciado"}</span>
+          <span className="text-xs text-zinc-400">{operatorReady ? `${operatorName.trim().split(/\s+/)[0]} | ${signatureDepartment}` : "Operador não iniciado"}</span>
           <button
             onClick={() => setSoundOn(s => !s)}
             title={soundOn ? "Silenciar alertas" : "Ativar alertas"}
@@ -930,8 +933,8 @@ export default function AdminWhatsAppCRM() {
                 {filteredConvos.map(c => {
                   const locked = !!c.locked || (!isAdmin && (!!c.assigned_to && c.assigned_to !== me || !!c.department_id && c.department_id !== myDeptId));
                   const ownerName = c.operator_name || (c.assigned_to === me ? operatorName : c.assigned_to ? memberMap.get(c.assigned_to)?.full_name : null) || (c.assigned_to ? "Operador" : null);
-                  const departmentName = c.department_name || (c.department_id ? deptMap.get(c.department_id)?.name : null);
-                  const ownerLabel = [ownerName, departmentName].filter(Boolean).join(" | ");
+                  const departmentName = c.assigned_to === FBFLIX_SIGNATURE_ADMIN_ID ? "Fbflix" : c.department_name || (c.department_id ? deptMap.get(c.department_id)?.name : null);
+                  const ownerLabel = [ownerName?.trim().split(/\s+/)[0], departmentName].filter(Boolean).join(" | ");
                   const unanswered = !locked && (c.unread_count || 0) > 0;
                   const selected = selectedPhone === c.phone;
                   const initials = getInitials(c.contact_name, c.phone);
@@ -1079,8 +1082,8 @@ export default function AdminWhatsAppCRM() {
                   </div>
                 </div>
                 <div className="flex gap-1.5">
-                  <span className="text-xs text-zinc-400 self-center">{selectedConvo?.department_id ? deptMap.get(selectedConvo.department_id)?.name : "Sem departamento"}</span>
-                  {!canSend && (!selectedConvo?.assigned_to || (selectedConvo?.assigned_to === me && selectedConvo?.crm_transfer_pending)) && <Button size="sm" disabled={claiming || !operatorReady || !!(selectedConvo?.department_id && selectedConvo.department_id !== myDeptId)} onClick={handleClaim}>{claiming ? "Assumindo..." : selectedConvo?.crm_transfer_pending ? "Aceitar transferência" : "Assumir"}</Button>}
+                  <span className="text-xs text-zinc-400 self-center">{selectedConvo?.assigned_to === FBFLIX_SIGNATURE_ADMIN_ID ? "Fbflix" : selectedConvo?.department_id ? deptMap.get(selectedConvo.department_id)?.name : "Sem departamento"}</span>
+                  {!canSend && (!selectedConvo?.assigned_to || (selectedConvo?.assigned_to === me && selectedConvo?.crm_transfer_pending)) && <Button size="sm" disabled={claiming || !operatorReady || (!isBrandAdmin && !!(selectedConvo?.department_id && selectedConvo.department_id !== myDeptId))} onClick={handleClaim}>{claiming ? "Assumindo..." : selectedConvo?.crm_transfer_pending ? "Aceitar transferência" : "Assumir"}</Button>}
                   <button
                     disabled={!canSend}
                     onClick={handleResolveToggle}
@@ -1257,7 +1260,7 @@ export default function AdminWhatsAppCRM() {
                     </Popover>
                   </div>
                 )}
-                {!canSend && <p className="text-xs text-amber-400 mb-2">Assuma o atendimento no seu departamento para responder.</p>}
+                {!canSend && <p className="text-xs text-amber-400 mb-2">{isBrandAdmin ? "Assuma ou transfira o atendimento para você antes de responder." : "Assuma o atendimento no seu departamento para responder."}</p>}
                 <div className="flex gap-2 items-end">
                 <input ref={fileInputRef} type="file" accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.csv,.zip" hidden onChange={handleFilePick} />
                 <button
