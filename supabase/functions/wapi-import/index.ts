@@ -30,6 +30,31 @@ Deno.serve(async (req) => {
   const targetPhone: string | null = body.phone ? digits(String(body.phone)) : null;
 
   const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+  // History imports can disclose raw provider data in diagnostics. Never trust the caller's role.
+  const token = req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
+  if (!token) return err("Sessão obrigatória", 401);
+  const trustedService = !!SUPABASE_SERVICE_ROLE_KEY && token === SUPABASE_SERVICE_ROLE_KEY;
+  let privileged = trustedService;
+  if (!trustedService) {
+    const { data: authData, error: authError } = await admin.auth.getUser(token);
+    const uid = authData?.user?.id;
+    if (authError || !uid) return err("Sessão inválida", 401);
+    const { data: staff, error: staffError } = await admin.rpc("is_staff", { _user_id: uid });
+    if (staffError || !staff) return err("Acesso negado", 403);
+    const { data: isAdmin, error: roleError } = await admin.rpc("has_role", { _user_id: uid, _role: "admin" });
+    if (roleError) return err("Acesso negado", 403);
+    privileged = isAdmin === true;
+    if (!privileged) {
+      const { data: permissions, error: permError } = await admin.from("moderator_permissions").select("allowed_paths").eq("user_id", uid).maybeSingle();
+      if (permError || !permissions?.allowed_paths?.includes("/admin/whatsapp-crm")) return err("Acesso ao CRM não autorizado", 403);
+      if (debug) return err("Diagnóstico reservado à administração", 403);
+      if (targetPhone) {
+        const caller = createClient(SUPABASE_URL, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: "Bearer " + token } } });
+        const { data: allowed, error: accessError } = await caller.rpc("can_access_whatsapp_phone", { _phone: targetPhone });
+        if (accessError || allowed !== true) return err("Conversa reservada ao responsável", 403);
+      }
+    }
+  }
   const WAPI_BASE = "https://api.w-api.app/v1";
 
   // Bucket "whatsapp-media" já existe — não criar em runtime (causava contenção no Postgres)
@@ -258,7 +283,7 @@ Deno.serve(async (req) => {
   try {
     if (targetPhone) {
       const msgRes = await wapiGet("/message/fetch-messages", { phone: targetPhone, perPage: messagesPerChat });
-      if (!msgRes.ok) return err(`W-API /message/fetch-messages falhou (${msgRes.status}): ${JSON.stringify(msgRes.data).slice(0, 200)}`, 502);
+      if (!msgRes.ok) return err(privileged ? `W-API /message/fetch-messages falhou (${msgRes.status}): ${JSON.stringify(msgRes.data).slice(0, 200)}` : "Falha ao sincronizar conversa", 502);
       const rows = (await Promise.all(rawMessages(msgRes.data).map((m: any) => buildMessageRow(m, targetPhone))))
         .filter((r: any) => r.wapi_message_id);
       let messagesUpserted = 0;
@@ -279,7 +304,7 @@ Deno.serve(async (req) => {
     while (rawChats.length < maxChats && page <= maxPages) {
       const chatsRes = await wapiGet("/chats/fetch-chats", { page, perPage: 50 });
       if (!chatsRes.ok) {
-        if (page === 1) return err(`W-API /chats falhou (${chatsRes.status}): ${JSON.stringify(chatsRes.data).slice(0, 200)}`, 502);
+        if (page === 1) return err(privileged ? `W-API /chats falhou (${chatsRes.status}): ${JSON.stringify(chatsRes.data).slice(0, 200)}` : "Falha ao sincronizar fila", 502);
         break;
       }
       const pageChats: any[] = Array.isArray(chatsRes.data?.chats)
@@ -339,9 +364,9 @@ Deno.serve(async (req) => {
       chats_found: rawChats.length,
       chats_processed: chatsProcessed,
       messages_inserted: messagesInserted,
-      errors: errors.slice(0, 20),
+      errors: privileged ? errors.slice(0, 20) : [],
     });
   } catch (e: any) {
-    return err(e.message || String(e), 500);
+    return err(privileged ? e.message || String(e) : "Falha na sincronização do CRM", 500);
   }
 });
