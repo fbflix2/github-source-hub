@@ -1,3 +1,5 @@
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -10,6 +12,14 @@ Deno.serve(async (req) => {
   }
 
   try {
+    const unauthorized = (status: number) => new Response(JSON.stringify({error:"Acesso reservado à administração"}), {status,headers:{...corsHeaders,"Content-Type":"application/json","Cache-Control":"no-store"}});
+    const token=req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
+    if(!token) return unauthorized(401);
+    const admin=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    const {data:auth,error:authError}=await admin.auth.getUser(token);
+    if(authError||!auth?.user?.id) return unauthorized(401);
+    const {data:allowed,error:roleError}=await admin.rpc("has_role",{_user_id:auth.user.id,_role:"admin"});
+    if(roleError||allowed!==true) return unauthorized(403);
     const appId = Deno.env.get('OPENPIX_APP_ID');
     if (!appId) {
       return new Response(JSON.stringify({ error: 'OPENPIX_APP_ID não configurado' }), {
