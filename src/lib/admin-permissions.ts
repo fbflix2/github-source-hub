@@ -36,3 +36,9 @@ export function normalizeAdminAllowedPaths(paths: string[] | null | undefined): 
 
   return normalized;
 }
+// Financial management is reserved for the administrator regardless of saved menu permissions.
+const adminFinancialRoutes = ["/admin/dash-fabricio", "/admin/openpix", "/admin/auditoria/balanco", "/admin/auditoria/centro-custos", "/admin/auditoria/investimentos", "/admin/auditoria/projecao-lucro", "/admin/auditoria/caixa", "/admin/revendedores/custo-proxy"];
+export function isAdminFinancialPath(path: string): boolean {
+  const normalized = path.replace(/\/+$/, "") || "/";
+  return normalized === "/admin" || normalized === "/admin/auditoria" || adminFinancialRoutes.some(p => normalized === p || normalized.startsWith(p + "/"));
+}
