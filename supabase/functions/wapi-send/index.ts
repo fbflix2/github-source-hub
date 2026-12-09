@@ -222,6 +222,32 @@ Deno.serve(async (req) => {
      const body = await req.json();
      const { action } = body;
 
+     // CRM manual sends must use the authenticated operator, not client-supplied identity.
+     if (body.event_key === "crm_manual" || body.sender_user_id || body.sender_department_id) {
+       const token = req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
+       if (!token) return err("Operador não autenticado", 401);
+       const { data: authData, error: authError } = await admin.auth.getUser(token);
+       const uid = authData?.user?.id;
+       if (authError || !uid) return err("Sessão inválida", 401);
+       const { data: staff, error: staffError } = await admin.rpc("is_staff", { _user_id: uid });
+       if (staffError || !staff) return err("Acesso negado", 403);
+       if (typeof body.phone !== "string") return err("Conversa inválida");
+       const [{ data: profile, error: profileError }, { data: conversation, error: convoError }] = await Promise.all([
+         admin.from("profiles").select("department_id,full_name").eq("user_id", uid).maybeSingle(),
+         admin.from("whatsapp_conversations").select("assigned_to,department_id,client_user_id").eq("phone", normalizePhone(body.phone)).maybeSingle(),
+       ]);
+       if (profileError || convoError || !profile?.department_id || conversation?.assigned_to !== uid || conversation?.department_id !== profile.department_id) return err("Assuma o atendimento no seu departamento antes de responder", 403);
+       const { data: department, error: deptError } = await admin.from("departments").select("name").eq("id", profile.department_id).eq("active", true).maybeSingle();
+       if (deptError || !department || !profile.full_name?.trim()) return err("Departamento ou operador inválido", 403);
+       body.sender_user_id = uid;
+       body.sender_department_id = profile.department_id;
+       body.user_id = conversation.client_user_id;
+       const signature = `${profile.full_name.trim()} | ${department.name}`;
+       const sign = (value: string) => value.startsWith(signature + "\n\n") ? value : `${signature}\n\n${value}`;
+       if (action === "send-text" && typeof body.message === "string" && body.message.trim()) body.message = sign(body.message.trim());
+       if (["send-image", "send-video"].includes(action)) body.caption = sign(typeof body.caption === "string" ? body.caption.trim() : "");
+     }
+
      // ========= FIREWALL: clientes de revendedores nunca recebem WhatsApp da FBFlix =========
      const SEND_ACTIONS = ["send-text", "send-image", "send-audio", "send-video", "send-button", "send-template", "trigger-flow", "send-replacement-alert"];
      if (SEND_ACTIONS.includes(action) && body?.user_id) {
