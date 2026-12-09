@@ -291,6 +291,50 @@ Deno.serve(async (req) => {
        }
      }
 
+
+     if (action === "crm-edit-message") {
+       const token = req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
+       if (!token) return err("Sessão obrigatória", 401);
+       const {data: auth, error: authError} = await admin.auth.getUser(token);
+       const uid = auth?.user?.id;
+       if (authError || !uid) return err("Sessão inválida", 401);
+       const [{data:staff,error:staffError},{data:isAdmin,error:adminError}] = await Promise.all([
+         admin.rpc("is_staff",{_user_id:uid}),admin.rpc("has_role",{_user_id:uid,_role:"admin"})
+       ]);
+       if (staffError || adminError || !staff) return err("Acesso negado",403);
+       if (!isAdmin) {
+         const {data:perm,error:permError}=await admin.from("moderator_permissions").select("allowed_paths").eq("user_id",uid).maybeSingle();
+         if (permError || !perm?.allowed_paths?.includes("/admin/whatsapp-crm")) return err("Acesso ao CRM não autorizado",403);
+       }
+       if (typeof body.message_id !== "string" || !/^[0-9a-f-]{36}$/i.test(body.message_id) || typeof body.text !== "string" || typeof body.expected_body !== "string" || !body.text.trim() || body.text.length>4096) return err("Mensagem inválida");
+       const {data:msg,error:msgError}=await admin.from("whatsapp_messages").select("id,phone,body,from_me,direction,message_type,wapi_message_id,created_at,sender_user_id,status").eq("id",body.message_id).maybeSingle();
+       if (msgError || !msg || !msg.from_me || msg.direction!=="out" || msg.message_type!=="text" || !msg.wapi_message_id || !["sent","delivered","read"].includes(msg.status)) return err("Mensagem de texto enviada não encontrada",404);
+       if (Date.now()-Date.parse(msg.created_at)>=15*60*1000 || !Number.isFinite(Date.parse(msg.created_at))) return err("O prazo de 15 minutos para edição terminou",409);
+       if (!isAdmin) {
+         const [{data:c,error:ce},{data:p,error:pe}]=await Promise.all([
+           admin.from("whatsapp_conversations").select("assigned_to,department_id,crm_transfer_pending").eq("phone",msg.phone).maybeSingle(),
+           admin.from("profiles").select("department_id").eq("user_id",uid).maybeSingle()
+         ]);
+         if (ce || pe || !p?.department_id || c?.assigned_to!==uid || c?.department_id!==p.department_id || c?.crm_transfer_pending || msg.sender_user_id!==uid) return err("Somente o autor responsável pela conversa pode editar a mensagem",403);
+         const {data:d,error:de}=await admin.from("departments").select("id").eq("id",p.department_id).eq("active",true).maybeSingle();
+         if (de || !d) return err("Departamento indisponível",403);
+       }
+       const {data:conv,error:convError}=await admin.from("whatsapp_conversations").select("client_user_id").eq("phone",msg.phone).maybeSingle();
+       if (convError) return err("Não foi possível validar o cliente",500);
+       if (conv?.client_user_id) {
+         const {data:client,error:clientError}=await admin.from("profiles").select("reseller_id").eq("user_id",conv.client_user_id).maybeSingle();
+         if (clientError || !client || client.reseller_id) return err("Edição não autorizada para este cliente",403);
+       }
+       if (msg.body!==body.expected_body) return err("Mensagem alterada. Atualize o CRM antes de editar.",409);
+       const newText=body.text.trim();
+       if (newText===msg.body) return err("Nenhuma alteração informada",409);
+       const result=await wapiRequest("/message/edit-message",{phone:msg.phone,text:newText,messageId:msg.wapi_message_id});
+       if (!result.ok || result.data?.error || result.data?.success===false) return err("WhatsApp não confirmou a edição. Confira o prazo e a disponibilidade da mensagem.",502);
+       const {error:saveError}=await admin.rpc("crm_wa_record_edit",{p_id:msg.id,p_operator:uid,p_previous:msg.body,p_new:newText});
+       if (saveError) return err("O provedor confirmou a edição, mas o histórico local não foi atualizado. Não repita sem conferir o WhatsApp.",500);
+       return ok({success:true});
+     }
+
      // Protect user-controlled send routes even when the caller omits crm_manual.
      // Scheduled queue and alert routes retain their existing internal integration.
      const directActions = ["send-text", "send-image", "send-audio", "send-video", "send-button"];
