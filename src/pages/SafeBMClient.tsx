@@ -10,6 +10,7 @@ import SafeBMOnboarding from "@/components/safebm/SafeBMOnboarding";
  import SafeBMVaultConfig from "@/components/safebm/SafeBMVaultConfig";
  import { BMReportModal } from "@/components/safebm/BMReportModal";
 import SafeBMRenewalModal from "@/components/safebm/SafeBMRenewalModal";
+import { Button } from "@/components/ui/button";
 
 interface SafeBmVault {
   id: string;
@@ -83,6 +84,8 @@ export default function SafeBMClient() {
   const [vaults, setVaults] = useState<SafeBmVault[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [cardConsent, setCardConsent] = useState<Record<string, { authorized: boolean; can_authorize: boolean }>>({});
+  const [savingConsent, setSavingConsent] = useState<string | null>(null);
    const [showPricing, setShowPricing] = useState(false);
    const [reportingVault, setReportingVault] = useState<SafeBmVault | null>(null);
   const [showRenewalModal, setShowRenewalModal] = useState(false);
@@ -101,7 +104,22 @@ export default function SafeBMClient() {
       .order("created_at", { ascending: false });
     if (error) toast.error("Erro ao carregar cofre: " + error.message);
     setVaults((data as any[]) || []);
+    const { data: consent, error: consentError } = await (supabase as any).rpc("safebm_card_authorization_status");
+    setCardConsent(consentError ? {} : Object.fromEntries((consent || []).map((r: any) => [r.vault_id, r])));
     setLoading(false);
+  };
+
+  const changeCardConsent = async (vaultId: string, authorize: boolean) => {
+    if (savingConsent) return;
+    if (authorize && !window.confirm("Autorizo a cobrança recorrente de R$ 39,90 por mês nesta BM, no cartão padrão cadastrado, apenas no vencimento e quando o saldo da carteira for insuficiente. Posso revogar esta autorização antes de cobranças futuras. A cobrança por cartão será usada quando o serviço estiver liberado.")) return;
+    setSavingConsent(vaultId);
+    try {
+      const { data, error } = await (supabase as any).rpc("safebm_set_card_authorization", { p_vault: vaultId, p_authorize: authorize });
+      if (error || data !== authorize) throw new Error(error?.message || "Confirmação não registrada");
+      setCardConsent(prev => ({ ...prev, [vaultId]: { ...prev[vaultId], authorized: authorize } }));
+      toast.success(authorize ? "Autorização registrada" : "Autorização revogada");
+    } catch (err: any) { toast.error(err.message || "Não foi possível atualizar a autorização"); }
+    finally { setSavingConsent(null); }
   };
 
    const onVaultUpdated = useCallback(() => {
@@ -173,6 +191,19 @@ export default function SafeBMClient() {
     <>
     <div className="relative isolate p-3 md:p-4 max-w-7xl mx-auto w-full space-y-2.5" style={{ fontFamily: "'Inter', sans-serif" }}>
       <div className="relative z-10 space-y-2.5">
+
+      {vaults.some(v => cardConsent[v.id]?.can_authorize || cardConsent[v.id]?.authorized) && (
+        <section className="rounded-xl border border-white/10 bg-white/[0.04] p-3 space-y-3">
+          <h3 className="font-semibold text-sm">Renovação automática por cartão</h3>
+          <p className="text-xs text-muted-foreground">Autorize por BM o uso do cartão padrão cadastrado quando a carteira não tiver saldo suficiente. R$ 39,90 por mês por BM. O registro da autorização não realiza cobrança imediata.</p>
+          {vaults.filter(v => cardConsent[v.id]?.can_authorize || cardConsent[v.id]?.authorized).map(v => (
+            <div key={v.id} className="flex items-center justify-between gap-3 border-t border-white/10 pt-2">
+              <div><p className="text-sm font-medium">{v.bm_name}</p><p className="text-xs text-muted-foreground">{cardConsent[v.id]?.authorized ? "Autorização registrada" : "Sem autorização recorrente"}</p></div>
+              <Button size="sm" variant="outline" disabled={savingConsent !== null} onClick={() => changeCardConsent(v.id, !cardConsent[v.id]?.authorized)}>{cardConsent[v.id]?.authorized ? "Revogar" : "Autorizar"}</Button>
+            </div>
+          ))}
+        </section>
+      )}
 
       {/* Show config UI if some vaults are unconfigured */}
       {unconfiguredVaults.length > 0 && (
