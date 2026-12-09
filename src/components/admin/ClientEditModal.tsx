@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
@@ -26,6 +27,8 @@ interface ClientEditModalProps {
 }
 
 export default function ClientEditModal({ open, onClose, client, onUpdate }: ClientEditModalProps) {
+  const {role,loading:roleLoading} = useAdminAuth();
+  const canViewFinance = role === "admin";
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
   const [balance, setBalance] = useState("0");
@@ -55,7 +58,7 @@ export default function ClientEditModal({ open, onClose, client, onUpdate }: Cli
   }, [client]);
 
   const handleSave = async () => {
-    if (!client) return;
+    if (!client || roleLoading || !role) return;
     setSaving(true);
     try {
       const { error } = await supabase
@@ -63,7 +66,7 @@ export default function ClientEditModal({ open, onClose, client, onUpdate }: Cli
         .update({
           full_name: fullName || null,
           phone: phone || null,
-          balance: parseFloat(balance) || 0,
+          ...(canViewFinance ? {balance: parseFloat(balance) || 0} : {}),
           status,
           card_payment_enabled: cardPaymentEnabled,
           is_api_authorized: apiAuthorized,
@@ -106,10 +109,10 @@ export default function ClientEditModal({ open, onClose, client, onUpdate }: Cli
             <Label className="text-xs uppercase tracking-wider text-muted-foreground">Telefone</Label>
             <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="(00) 00000-0000" />
           </div>
-          <div className="space-y-2">
+          {canViewFinance && (<div className="space-y-2">
             <Label className="text-xs uppercase tracking-wider text-muted-foreground">Saldo (R$)</Label>
             <Input type="number" step="0.01" value={balance} onChange={(e) => setBalance(e.target.value)} />
-          </div>
+          </div>)}
           <div className="space-y-2">
             <Label className="text-xs uppercase tracking-wider text-muted-foreground">Status</Label>
             <Select value={status} onValueChange={setStatus}>
