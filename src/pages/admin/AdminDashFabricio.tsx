@@ -1,4 +1,6 @@
 import { useState, useEffect } from "react";
+import { Navigate } from "react-router-dom";
+import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { supabase } from "@/integrations/supabase/client";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -9,6 +11,13 @@ import { FbFinanceDashboard } from "@/components/admin/fb-finance/FbFinanceDashb
 const FB_FINANCE_SESSION_KEY = "fb_finance_authenticated";
 
 export default function AdminDashFabricio() {
+  const { role, loading } = useAdminAuth();
+  if (loading) return null;
+  if (role !== "admin") return <Navigate to="/admin/chat" replace />;
+  return <FinanceContent />;
+}
+
+function FinanceContent() {
   const [authenticated, setAuthenticated] = useState(false);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
