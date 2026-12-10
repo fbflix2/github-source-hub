@@ -870,6 +870,9 @@ function Stat({ label, value, accent }: { label: string; value: number; accent?:
 
 // --- Products Tab ---
 
+// Temporarily hide commission amounts in product cards; commission accounting remains unchanged.
+const SHOW_PRODUCT_COMMISSION = false;
+
 function ProductsTab({
   partnerSlug, products, loading, search, onSearch, commissionRate, topSellers, topViewed, banners, partnerEarned,
 }: {
@@ -1213,7 +1216,7 @@ function ProductsTab({
                       R$ {Number(p.price).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
                     </p>
                   )}
-                  {p.price != null && (
+                  {SHOW_PRODUCT_COMMISSION && p.price != null && (
                     <p className="text-[10px] text-emerald-500 dark:text-emerald-400 font-semibold mt-0.5 uppercase tracking-wider">
                       Comissão: R$ {(Number(p.price) * (commissionRate / 100)).toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
                     </p>
