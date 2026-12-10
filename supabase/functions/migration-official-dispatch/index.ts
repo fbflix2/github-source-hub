@@ -21,11 +21,12 @@ Deno.serve(async(req)=>{
  if(req.method!=="POST")return reply({error:"Método inválido"},405);
  const admin=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
  let body:any;try{body=await req.json();}catch{return reply({error:"JSON inválido"},400);}
- const secret=Deno.env.get("MIGRATION_DISPATCH_CRON_SECRET")||"";
  const action=body?.action;
- if(action==="tick"){
+ if(action==="tick"||action==="probe"){
    const provided=req.headers.get("x-migration-cron-secret")||"";
-   if(secret.length<32||provided!==secret)return reply({error:"Acesso negado"},403);
+   if(provided.length<32)return reply({error:"Acesso negado"},403);
+   const auth=await admin.rpc("migration_dispatch_scheduler_check",{p_secret:provided});
+   if(auth.error||auth.data!==true)return reply({error:"Acesso negado"},403);
  }else{
    const bearer=req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
    if(!bearer)return reply({error:"Sessão obrigatória"},401);
@@ -36,13 +37,16 @@ Deno.serve(async(req)=>{
    if(action!=="verify"&&action!=="start")return reply({error:"Ação inválida"},400);
  }
  let verified=false;try{verified=await verify();}catch{}
- if(action==="verify")return reply({verified,template:templateName(),scheduler_configured:secret.length>=32,expected_body:bodyText});
+ if(action==="verify"||action==="probe"){
+   const ready=await admin.rpc("migration_dispatch_scheduler_check",{p_secret:null});
+   return reply({verified,template:templateName(),scheduler_configured:!ready.error&&ready.data===true,expected_body:bodyText,channel_configured:!!(token()&&waba()&&phoneId()&&templateName())});
+ }
  if(!verified){
    if(action==="tick")await admin.from("migration_dispatch_control").update({enabled:false,updated_at:new Date().toISOString()}).eq("singleton",true);
    return reply({error:"Número ou modelo transacional aprovado não confirmado"},409);
  }
  if(action==="start"){
-   const {data,error}=await admin.rpc("migration_dispatch_start",{p_scheduler_secret:secret});
+   const {data,error}=await admin.rpc("migration_dispatch_start_verified");
    if(error||data!==true)return reply({error:"Fila elegível vazia ou segredo do agendador não configurado"},409);
    return reply({enabled:true});
  }
