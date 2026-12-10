@@ -15,7 +15,12 @@ A FBFLIX fornece aos usuários acesso a uma rica coleção de recursos, incluind
 A FBFLIX reserva-se o direito de a qualquer momento e de tempos em tempos modificar ou descontinuar, temporária ou permanentemente, o Serviço (ou qualquer parte dele) com ou sem aviso prévio.
 
 SEGURANÇA DAS CREDENCIAIS E RESPONSABILIDADE APÓS A ENTREGA
-O comprador deve verificar e proteger os acessos do perfil adquirido, atualizando, quando permitido pelo serviço de origem, senha, e-mail principal e alternativo, métodos de recuperação, autenticação em dois fatores (2FA), tokens e códigos de recuperação. Após os 7 (sete) dias de garantia contratual, problemas decorrentes da falta dessas medidas, do compartilhamento de credenciais ou de falhas de segurança sob controle do comprador serão de sua responsabilidade. Esta disposição não afasta direitos assegurados pela legislação aplicável.`;
+O comprador deve verificar e proteger os acessos do perfil adquirido, atualizando, quando permitido pelo serviço de origem, senha, e-mail principal e alternativo, métodos de recuperação, autenticação em dois fatores (2FA), tokens e códigos de recuperação. Após os 7 (sete) dias de garantia contratual, problemas decorrentes da falta dessas medidas, do compartilhamento de credenciais ou de falhas de segurança sob controle do comprador serão de sua responsabilidade. Esta disposição não afasta direitos assegurados pela legislação aplicável.
+
+COMUNICAÇÕES OPERACIONAIS E WHATSAPP
+O cliente deve manter um número de telefone válido e atualizado para viabilizar o atendimento e a segurança de sua conta. A FBFLIX poderá utilizar os canais de contato cadastrados para avisos necessários à prestação dos serviços, incluindo confirmações de pedidos, entregas, pagamentos, vencimentos de assinaturas e proxies, suporte, autenticação quando disponível, segurança, atualizações da plataforma e orientações de migração e recuperação de acesso.
+
+O recebimento de mensagens pelo WhatsApp observará a autorização do titular e as regras do canal. Comunicações promocionais ou opcionais dependem de autorização específica, que pode ser revogada a qualquer momento pelos canais oficiais de atendimento. A recusa de comunicações opcionais não impede o acesso aos serviços contratados. Avisos essenciais poderão ser disponibilizados por outros canais adequados.`;
 
 const DEFAULT_GARANTIA = `POLÍTICA DE REEMBOLSO E GARANTIA
 
