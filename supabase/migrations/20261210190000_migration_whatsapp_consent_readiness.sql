@@ -1,4 +1,4 @@
-create table public.migration_whatsapp_consent_events (
+create table if not exists public.migration_whatsapp_consent_events (
  id uuid primary key default gen_random_uuid(),
  user_id uuid not null references auth.users(id) on delete cascade,
  phone text not null check (phone ~ '^[1-9][0-9]{9,14}$'),
@@ -9,7 +9,7 @@ create table public.migration_whatsapp_consent_events (
 );
 alter table public.migration_whatsapp_consent_events enable row level security;
 revoke all on public.migration_whatsapp_consent_events from public,anon,authenticated;
-create index migration_wa_consent_phone_idx on public.migration_whatsapp_consent_events(phone,created_at desc,id desc);
+create index if not exists migration_wa_consent_phone_idx on public.migration_whatsapp_consent_events(phone,created_at desc,id desc);
 create or replace function public.admin_migration_wa_record_consent(p_email text,p_authorized boolean,p_evidence text)
 returns void language plpgsql security definer set search_path='' as $$
 declare uid uuid:=auth.uid(); target uuid; v_phone text; n integer;
