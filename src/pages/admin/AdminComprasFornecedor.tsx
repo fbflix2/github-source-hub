@@ -465,7 +465,8 @@ export default function AdminComprasFornecedor() {
         if (batchReviewedFilter === "reviewed" && !b.reviewed) return false;
         if (batchReviewedFilter === "not_reviewed" && b.reviewed) return false;
         if (batchSearch.trim()) {
-          const q = batchSearch.toLowerCase();
+          const q = batchSearch.trim().toLowerCase();
+          const hasCodeMatch = batchDisplayCode(b.id).toLowerCase().includes(q) || b.id.toLowerCase().includes(q);
           const supplierName = (supplierMap[b.supplier_id]?.name || "").toLowerCase();
           const batchAccounts = accountsByBatch.get(b.id) || [];
           const hasAccountMatch = batchAccounts.some((a) =>
@@ -474,7 +475,7 @@ export default function AdminComprasFornecedor() {
               .some((value) => String(value).toLowerCase().includes(q))
           );
 
-          if (!b.name.toLowerCase().includes(q) && !supplierName.includes(q) && !hasAccountMatch) return false;
+          if (!hasCodeMatch && !b.name.toLowerCase().includes(q) && !supplierName.includes(q) && !hasAccountMatch) return false;
         }
         const d = toBrazilDate(b.purchased_at || b.created_at);
         if (batchDateFrom && d < batchDateFrom) return false;
@@ -918,7 +919,7 @@ export default function AdminComprasFornecedor() {
                   <Input
                     value={batchSearch}
                     onChange={(e) => setBatchSearch(e.target.value)}
-                    placeholder="Buscar lote, fornecedor ou item comprado..."
+                    placeholder="Buscar código do lote, nome, fornecedor ou item..."
                     className="pl-8 h-9 bg-white/5 border-white/10"
                   />
                 </div>
