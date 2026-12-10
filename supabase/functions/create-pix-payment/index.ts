@@ -47,7 +47,7 @@ Deno.serve(async (req) => {
     const { amount, order_id, proxy_data, reseller_id, safe_bm_renewal_ids } = await req.json();
     const numericAmount = Number(amount);
 
-    if (!numericAmount || numericAmount < 1) {
+    if (!Number.isFinite(numericAmount) || numericAmount < 1) {
       return new Response(JSON.stringify({ error: "Valor mínimo: R$ 1,00" }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -191,40 +191,71 @@ Deno.serve(async (req) => {
     if (!wooviCustomer) {
       console.warn("[create-pix-payment] Perfil sem dados fiscais completos — NFS-e automática indisponível");
     }
-    const createCharge = (withCustomer: boolean) =>
-      fetch("https://api.openpix.com.br/api/v1/charge", {
+    // Official Woovi endpoint. Reuse the payment UUID on every retry (idempotency).
+    const createCharge = async (withCustomer: boolean) => {
+      const response = await fetch("https://api.woovi.com/api/v1/charge", {
         method: "POST",
-        headers: {
-          Authorization: effectiveAppId,
-          "Content-Type": "application/json",
-        },
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
+        headers: { Authorization: effectiveAppId, "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({
           correlationID: payment.id,
-          value: Math.round(numericAmount * 100), // In cents
+          value: Math.round(numericAmount * 100),
           comment: order_id ? `Pedido - ${paymentCode}` : `Recarga de saldo - ${paymentCode}`,
           ...(withCustomer && wooviCustomer ? { customer: wooviCustomer } : {}),
         }),
       });
-
-    let openPixResponse = await createCharge(true);
-    let opData = await openPixResponse.json();
-
-    // Se a Woovi recusar os dados fiscais do cliente, gera a cobrança sem o bloco
-    // customer (o PIX funciona; apenas a NFS-e automática fica indisponível).
-    if (!openPixResponse.ok && wooviCustomer && /CPF|CNPJ|customer/i.test(JSON.stringify(opData))) {
-      console.warn("[create-pix-payment] Woovi recusou customer, refazendo sem dados fiscais:", JSON.stringify(opData));
-      openPixResponse = await createCharge(false);
-      opData = await openPixResponse.json();
+      const raw = await response.text();
+      let data: any = null;
+      try { data = JSON.parse(raw); } catch { /* HTML or invalid response */ }
+      return { response, data };
+    };
+    const requestCharge = async (withCustomer: boolean) => {
+      for (let attempt=0; attempt<2; attempt++) {
+        try {
+          const result = await createCharge(withCustomer);
+          const status = result.response.status;
+          // Never retry a definitive authentication/validation refusal.
+          if (attempt===0 && (status>=500 || (result.response.ok && !result.data))) {
+            console.warn("[create-pix-payment] transient gateway response",status);
+            continue;
+          }
+          return result;
+        } catch (e) {
+          if (attempt===1) throw e;
+          console.warn("[create-pix-payment] transient gateway transport failure");
+        }
+      }
+      throw new Error("Gateway indisponível");
+    };
+    const unavailable = () => new Response(JSON.stringify({
+      error:"Não foi possível confirmar a geração do Pix. Aguarde alguns instantes antes de tentar novamente. Se já realizou o pagamento, não pague outra vez e procure o suporte.",
+      code:"PIX_GATEWAY_UNCONFIRMED"
+    }),{status:503,headers:{...corsHeaders,"Content-Type":"application/json"}});
+    let result;
+    try {
+      result = await requestCharge(true);
+      // Retry without fiscal details only on explicit customer validation failure.
+      if ([400,422].includes(result.response.status) && result.data && wooviCustomer && /CPF|CNPJ|customer/i.test(JSON.stringify(result.data))) {
+        result = await requestCharge(false);
+      }
+    } catch {
+      console.error("[create-pix-payment] gateway confirmation unavailable",payment.id);
+      return unavailable();
     }
-
-    if (!openPixResponse.ok) {
-      console.error("OpenPix error:", JSON.stringify(opData));
-      throw new Error(`Erro OpenPix [${openPixResponse.status}]: ${JSON.stringify(opData)}`);
+    const {response:openPixResponse,data:opData}=result;
+    if (!openPixResponse.ok || !opData) {
+      console.error("[create-pix-payment] gateway rejected or invalid response",openPixResponse.status,payment.id);
+      return unavailable();
     }
-
-    console.log("OpenPix response:", JSON.stringify(opData));
-
     const charge = opData.charge || opData;
+    if (!charge?.identifier || typeof charge.brCode !== "string" || !charge.brCode.trim() ||
+        charge.correlationID !== payment.id || Number(charge.value) !== Math.round(numericAmount*100) ||
+        charge.status !== "ACTIVE") {
+      console.error("[create-pix-payment] unexpected charge response",payment.id);
+      return unavailable();
+    }
+    console.log("[create-pix-payment] charge confirmed",payment.id);
     
     // OpenPix returns the charge identifier and brCode.
     // To get the image, we can use the dedicated endpoint or the one returned in the charge.
@@ -234,8 +265,9 @@ Deno.serve(async (req) => {
     
     try {
       // Try official v1 endpoint for base64 qrcode
-      const imgResponse = await fetch(`https://api.openpix.com.br/api/v1/charge/${charge.identifier}/qrcode?format=base64`, {
-        headers: { Authorization: effectiveAppId }
+      const imgResponse = await fetch(`https://api.woovi.com/api/v1/charge/${encodeURIComponent(charge.identifier)}/qrcode?format=base64`, {
+        headers: { Authorization: effectiveAppId },
+        redirect: "error", signal: AbortSignal.timeout(5000)
       });
       
       if (imgResponse.ok) {
@@ -256,7 +288,7 @@ Deno.serve(async (req) => {
     }
 
     // Update payment with gateway reference
-    await adminClient
+    const {error:referenceError} = await adminClient
       .from("payments")
       .update({
         gateway_reference: charge.identifier,
@@ -269,6 +301,7 @@ Deno.serve(async (req) => {
         },
       })
       .eq("id", payment.id);
+    if(referenceError){console.error("[create-pix-payment] failed to persist gateway reference",payment.id);return unavailable();}
 
     return new Response(
       JSON.stringify({
