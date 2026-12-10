@@ -11,8 +11,14 @@ import { toast } from "sonner";
 
 type Readiness = { pending:number; contacted:number; valid_phone:number; authorized:number; revoked:number; eligible:number; missing_consent:number; enabled:boolean; official_channel_verified:boolean; hourly_limit:number; sent:number };
 
+type Snapshot={checked_at:string;pending:number;eligible:number;contacted:number;authorized:number};
+type ChannelCheck={configured:boolean;verified:boolean;reason:string;template_name?:string;phone_verified?:boolean;template_approved?:boolean};
 export default function MigrationAutomationPanel() {
   const [stats,setStats]=useState<Readiness|null>(null);
+  const [history,setHistory]=useState<Snapshot[]>([]);
+  const [channel,setChannel]=useState<ChannelCheck|null>(null);
+  const [checking,setChecking]=useState(false);
+  const [channelError,setChannelError]=useState("");
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState("");
   const [email,setEmail]=useState("");
@@ -23,13 +29,24 @@ export default function MigrationAutomationPanel() {
   async function refresh(){
     setLoading(true);setError("");
     try{
-      const {data,error}=await supabase.rpc("admin_migration_wa_readiness" as any);
-      if(error)throw error;
-      setStats(data as unknown as Readiness);
+      const [readiness,monitor]=await Promise.all([supabase.rpc("admin_migration_wa_readiness" as any),supabase.rpc("admin_migration_wa_monitor_history" as any)]);
+      if(readiness.error)throw readiness.error;
+      setStats(readiness.data as unknown as Readiness);
+      if(monitor.error)throw monitor.error;
+      setHistory((monitor.data||[]) as unknown as Snapshot[]);
     }catch(e:any){setStats(null);setError(e.message||"Não foi possível consultar");}
     finally{setLoading(false);}
   }
   useEffect(()=>{void refresh();},[]);
+  async function validateChannel(){
+    setChecking(true);setChannelError("");setChannel(null);
+    try{
+      const {data,error}=await supabase.functions.invoke("migration-meta-check",{body:{}});
+      if(error){let reason="Não foi possível consultar a Meta.";try{const payload=await (error as any).context?.json();reason=payload?.reason||payload?.error||reason;}catch{}throw new Error(reason);}
+      setChannel(data as ChannelCheck);
+    }catch(e:any){setChannelError(e.message||"Falha na verificação");}
+    finally{setChecking(false);}
+  }
   async function record(){
     if(saving||!confirmed||!email.trim()||evidence.trim().length<8)return;
     setSaving(true);
@@ -48,12 +65,25 @@ export default function MigrationAutomationPanel() {
         <div className="flex items-center gap-2"><ShieldCheck className="size-5 text-primary"/><h2 className="font-semibold">Migração Automática</h2><Badge variant="outline">Pausada — preparação</Badge></div>
         <Button size="sm" variant="outline" disabled={loading} onClick={refresh}><RefreshCw className={`size-4 mr-1 ${loading?"animate-spin":""}`}/>Atualizar</Button>
       </div>
-      <p className="text-sm text-muted-foreground">Prévia da elegibilidade. Nenhum envio automático ou agendamento está ativo. A ativação exige integração oficial validada, modelo aprovado e tratamento de descadastros.</p>
+      <p className="text-sm text-muted-foreground">Monitoramento de elegibilidade agendado a cada hora no período abaixo. Nenhum envio automático está ativo. A verificação oficial não dispara mensagens.</p>
       {error&&<p role="alert" className="text-destructive text-sm">{error}</p>}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {cards.map(([label,value])=><div key={label} className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="text-xl font-semibold">{loading?"…":value?.toLocaleString("pt-BR")??"—"}</p></div>)}
       </div>
-      <div className="rounded-lg border p-3 text-sm space-y-1"><p className="font-medium">Planejamento da rotina (não ativo)</p><p>Segunda 08h até domingo 12h · horário de Brasília · até 10 contatos por hora, sujeito aos limites oficiais.</p><p className="text-muted-foreground">Clientes com acesso registrado, já contatados, sem autorização ou com telefone compartilhado entre pendentes ficam fora da prévia de elegibilidade.</p></div>
+      <div className="rounded-lg border p-3 text-sm space-y-1"><p className="font-medium">Janela de acompanhamento (somente consulta)</p><p>Segunda 08h até domingo 12h · horário de Brasília. Limite de envio previsto: 10/hora, não ativo.</p><p className="text-muted-foreground">Clientes com acesso registrado, já contatados, sem autorização ou com telefone compartilhado entre pendentes ficam fora da prévia de elegibilidade.</p></div>
+    </CardContent></Card>
+    <Card><CardContent className="p-4 space-y-3">
+      <h3 className="font-semibold">Canal oficial do WhatsApp</h3>
+      <p className="text-sm text-muted-foreground">Verifica o número da conta comercial e o modelo de mensagem aprovado pela Meta. Credenciais são configuradas somente no backend.</p>
+      <Button size="sm" variant="outline" disabled={checking} onClick={validateChannel}>{checking?"Verificando...":"Verificar canal oficial"}</Button>
+      {channelError&&<p role="alert" className="text-sm text-destructive">{channelError}</p>}
+      {channel&&<p className="text-sm"><Badge variant="outline">{channel.verified?"Verificado":"Não verificado"}</Badge> {channel.reason}</p>}
+      <p className="text-xs text-muted-foreground">Envio automático permanece desligado.</p>
+    </CardContent></Card>
+    <Card><CardContent className="p-4 space-y-3">
+      <h3 className="font-semibold">Histórico de acompanhamento</h3>
+      <p className="text-sm text-muted-foreground">Últimas 24 verificações horárias da base. Não é um registro de mensagens enviadas.</p>
+      {history.length===0?<p className="text-sm text-muted-foreground">Nenhuma verificação registrada.</p>:<div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left text-muted-foreground"><th className="p-2">Horário</th><th className="p-2">Pendentes</th><th className="p-2">Autorizados</th><th className="p-2">Elegíveis</th><th className="p-2">Contatados</th></tr></thead><tbody>{history.map(row=><tr key={row.checked_at} className="border-t"><td className="p-2 whitespace-nowrap">{new Date(row.checked_at).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"})}</td><td className="p-2">{row.pending}</td><td className="p-2">{row.authorized}</td><td className="p-2">{row.eligible}</td><td className="p-2">{row.contacted}</td></tr>)}</tbody></table></div>}
     </CardContent></Card>
     <Card><CardContent className="p-4 space-y-3">
       <h3 className="font-semibold">Registrar autorização ou descadastro</h3>
