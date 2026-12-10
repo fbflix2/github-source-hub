@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { MessageCircle, Send, Search, User, Loader2, RefreshCw, CheckCircle2, RotateCw, Zap, Plus, Trash2, UserCheck, Paperclip, Mic, Square, StickyNote, Tag as TagIcon, X, Volume2, VolumeX, Sparkles, Filter, Inbox, Clock, ArrowRightLeft, Lock } from "lucide-react";
 import { whatsappAudio } from "@/lib/whatsapp-audio";
-import { PenLine, Reply } from "lucide-react";
+import { PenLine, Reply, History } from "lucide-react";
 import { Check, CheckCheck } from "lucide-react";
 import { ConversationTransferModal } from "@/components/admin/ConversationTransferModal";
 import { AudioMessagePlayer } from "@/components/admin/AudioMessagePlayer";
@@ -119,6 +119,13 @@ export default function AdminWhatsAppCRM() {
   const manualRefreshRef = useRef(false);
   const [refreshing,setRefreshing] = useState(false);
   const [lastRefreshAt,setLastRefreshAt] = useState<Date|null>(null);
+  const [historyOpen,setHistoryOpen]=useState(false);
+  const [historyPage,setHistoryPage]=useState(1);
+  const [historyResult,setHistoryResult]=useState<any>(null);
+  const [historyError,setHistoryError]=useState("");
+  const [historyBusy,setHistoryBusy]=useState(false);
+  const historyBusyRef=useRef(false);
+  const [historyImported,setHistoryImported]=useState(0);
 
   useEffect(() => {
     supabase.auth.getUser().then(async ({ data }) => {
@@ -260,6 +267,28 @@ export default function AdminWhatsAppCRM() {
     finally{manualRefreshRef.current=false;setRefreshing(false);}
   };
 
+  const recoverHistory=async(recover:boolean,page=historyPage)=>{
+    if(!isAdmin||!operatorReady||historyBusyRef.current)return;
+    historyBusyRef.current=true;setHistoryBusy(true);setHistoryError("");
+    if(!recover)setHistoryResult(null);
+    try {
+      const {data,error}=await supabase.functions.invoke("wapi-import",{body:{action:recover?"history-recover":"history-preview",page}});
+      if(error){
+        let msg="Não foi possível consultar os registros da W-API.";
+        try{const payload=await (error as any).context?.json();if(payload?.error)msg=payload.error;}catch{}
+        throw new Error(msg);
+      }
+      if(!data?.success)throw new Error("Consulta não confirmada");
+      setHistoryPage(page);setHistoryResult(data);
+      if(recover&&data.supported){
+        setHistoryImported(n=>n+Number(data.inserted||0));
+        await Promise.all([qc.invalidateQueries({queryKey:["wa-messages"]}),qc.invalidateQueries({queryKey:["wa-conversations"]})]);
+        toast.success(Number(data.inserted||0)+" mensagem(ns) recuperada(s).");
+      }
+    }catch(e:any){setHistoryError(e.message||"Falha na recuperação");}
+    finally{historyBusyRef.current=false;setHistoryBusy(false);}
+  };
+
   // Team members (admins + moderators) for assignment
   const { data: team = [] } = useQuery({
     queryKey: ["wa-team"],
@@ -342,7 +371,7 @@ export default function AdminWhatsAppCRM() {
         qc.invalidateQueries({ queryKey: ["wa-messages"] });
         qc.invalidateQueries({ queryKey: ["wa-conversations"] });
         const row = payload?.new;
-        if (row?.direction === "in" && soundOn) playPing();
+        if (row?.direction === "in" && !row.raw?.history_recovered && soundOn) playPing();
       })
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "whatsapp_messages" }, () => {
         qc.invalidateQueries({ queryKey: ["wa-messages"] });
@@ -804,8 +833,32 @@ export default function AdminWhatsAppCRM() {
           <DialogFooter><Button variant="outline" onClick={() => window.location.assign("/admin")}>Voltar</Button><Button disabled={!operatorLoaded || !operatorName || (!operatorDepartment && !isBrandAdmin) || !me} onClick={() => setOperatorReady(true)}>Iniciar atendimento</Button></DialogFooter>
         </DialogContent>
       </Dialog>
+      {isAdmin && <Dialog open={historyOpen} onOpenChange={open=>{if(!historyBusy)setHistoryOpen(open);}}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader><DialogTitle>Recuperar histórico do WhatsApp</DialogTitle></DialogHeader>
+          <div className="space-y-3 text-sm">
+            <p className="text-muted-foreground">Consulta os eventos disponíveis nos últimos 30 dias da W-API PRO. Recupera mensagens ausentes de conversas já existentes, sem disparar respostas automáticas, alterar responsáveis ou reabrir atendimentos.</p>
+            <p className="text-xs text-amber-400">Arquivos de mídia antigos podem estar indisponíveis. Nesta versão, recuperamos texto, legenda e identificação da mídia, sem baixar o arquivo original.</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" disabled={historyBusy||historyPage<=1} onClick={()=>void recoverHistory(false,historyPage-1)}>Anterior</Button>
+              <span className="text-xs">Página {historyPage}</span>
+              <Button variant="outline" size="sm" disabled={historyBusy} onClick={()=>void recoverHistory(false)}>Consultar página</Button>
+              <Button variant="outline" size="sm" disabled={historyBusy||!historyResult?.has_more} onClick={()=>void recoverHistory(false,historyPage+1)}>Próxima</Button>
+            </div>
+            {historyBusy&&<p className="flex items-center gap-2 text-xs"><Loader2 className="size-4 animate-spin"/> Consultando registros...</p>}
+            {historyError&&<p role="alert" className="text-destructive">{historyError}</p>}
+            {historyResult?.supported===false&&<p className="text-amber-400">A W-API respondeu, mas o formato dos registros ainda não foi reconhecido. Nenhuma mensagem importada.</p>}
+            {historyResult?.supported===true&&<div className="rounded-lg border p-3 space-y-1 text-xs">
+              <p>Eventos recebidos: {historyResult.logs}</p><p>Mensagens reconhecidas: {historyResult.recognized}</p><p>Já existentes: {historyResult.existing}</p><p>Disponíveis para recuperar: {historyResult.eligible}</p><p>Registros sem conteúdo identificado: {historyResult.unresolved}</p><p>Outros eventos ou conversas não cadastradas: {historyResult.other_or_unmatched}</p><p>Recuperadas nesta sessão: {historyImported}</p>
+              {historyResult.mode==="history-recover"&&<p>Inseridas nesta página: {historyResult.inserted} · duplicadas: {historyResult.duplicates} · ignoradas: {historyResult.skipped}</p>}
+              {historyResult.has_more===false&&<p className="text-muted-foreground">Última página informada pelo provedor.</p>}
+            </div>}
+          </div>
+          <DialogFooter className="gap-2"><Button variant="outline" disabled={historyBusy} onClick={()=>setHistoryOpen(false)}>Fechar</Button><Button disabled={historyBusy||historyResult?.mode!=="history-preview"||!historyResult?.supported||!historyResult?.eligible} onClick={()=>void recoverHistory(true)}>Recuperar página</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>}
       {/* Top bar */}
-      <div className="flex flex-none items-center justify-between mb-3">
+      <div className="flex flex-none flex-wrap items-center justify-between gap-2 mb-3">
         <div className="flex items-center gap-3">
           <div className="size-10 rounded-2xl flex items-center justify-center shadow-[0_8px_24px_-12px_rgba(229,72,77,0.6)]"
                style={{ background: "linear-gradient(135deg,#E5484D 0%,#8B1D21 100%)" }}>
@@ -816,7 +869,8 @@ export default function AdminWhatsAppCRM() {
             <p className="text-[12px] text-zinc-500 mt-1.5 leading-none">Central de atendimento WhatsApp · tempo real</p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 justify-end">
+          {isAdmin && <Button variant="outline" size="sm" disabled={!operatorReady||historyBusy} onClick={()=>{setHistoryOpen(true);setHistoryPage(1);setHistoryResult(null);setHistoryError("");setHistoryImported(0);}}><History className="size-3.5 mr-1"/> Recuperar histórico</Button>}
           <Button variant="outline" size="sm" onClick={() => { setDeptFilter("transfers"); setStatusFilter("open"); setAssignFilter("all"); setTagFilter(""); setSearch(""); }}><ArrowRightLeft className="size-3.5 mr-1" /> Transferências {transferCount > 0 && <Badge className="ml-1">{transferCount}</Badge>}</Button>
           <span className="text-xs text-zinc-400">{operatorReady ? `${operatorName.trim().split(/\s+/)[0]} | ${signatureDepartment}` : "Operador não iniciado"}</span>
           <button
