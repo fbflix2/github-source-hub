@@ -1,7 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.97.0";
 const headers={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization, x-client-info, apikey, content-type","Access-Control-Allow-Methods":"POST, OPTIONS","Content-Type":"application/json","Cache-Control":"no-store"};
 const reply=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers});
-const bodyText="Olá! Aqui é a equipe FBFlix. Seu acesso à nova plataforma ainda está pendente. Para continuar utilizando sua conta e os serviços contratados, acesse https://fbflix.com.br/migrar e informe seu e-mail cadastrado. Nunca envie sua senha ou código de verificação pelo WhatsApp.";
+const bodyText="Olá! Aqui é a equipe FBFLIX. Atualizamos nossa plataforma e queremos ajudar você a retomar o acesso. Podemos orientar você na reativação da sua conta? Acesse: https://fbflix.com.br/auth";
 const templateName=()=>Deno.env.get("MIGRATION_META_TEMPLATE_NAME")||"";
 const token=()=>Deno.env.get("MIGRATION_META_ACCESS_TOKEN")||"";
 const phoneId=()=>Deno.env.get("MIGRATION_META_PHONE_NUMBER_ID")||"";
