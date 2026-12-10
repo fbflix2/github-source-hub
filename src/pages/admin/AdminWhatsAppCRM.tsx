@@ -116,8 +116,10 @@ export default function AdminWhatsAppCRM() {
   const lastIncomingTsRef = useRef<string | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const globalSyncRunningRef = useRef(false);
-  const phoneSyncRunningRef = useRef(false);
+  const syncRequestsRef = useRef(new Map<string, Promise<any>>());
+  const manualRefreshRef = useRef(false);
+  const [refreshing,setRefreshing] = useState(false);
+  const [lastRefreshAt,setLastRefreshAt] = useState<Date|null>(null);
 
   useEffect(() => {
     supabase.auth.getUser().then(async ({ data }) => {
@@ -232,44 +234,76 @@ export default function AdminWhatsAppCRM() {
   // cellphone/WhatsApp Web as webhook content. This lightweight poll imports
   // the latest WhatsApp history so CRM stays updated even when the webhook
   // only sends status events.
-  const syncWapiHistory = async (phone?: string | null) => {
-    const isPhoneSync = !!phone;
-    const runningRef = isPhoneSync ? phoneSyncRunningRef : globalSyncRunningRef;
-    if (runningRef.current) return;
-    runningRef.current = true;
+  // Coalesce requests for the same scope so manual refresh can await ongoing polling.
+  const syncWapiHistory = (phone?: string | null): Promise<any> => {
+    const key=phone || "global";
+    const existing=syncRequestsRef.current.get(key);
+    if(existing) return existing;
+    const request=(async()=>{
+      try {
+        const body=phone ? {phone,messagesPerChat:40} : {maxChats:35,messagesPerChat:12};
+        const {data,error}=await supabase.functions.invoke("wapi-import",{body});
+        if(error){
+          let detail=error.message;
+          try {const info=await (error as any).context?.json();detail=info?.error||detail;} catch {}
+          throw new Error(detail||"Falha na sincronização");
+        }
+        if(!data?.success) throw new Error(data?.error||"Sincronização não confirmada");
+        await Promise.all([
+          qc.invalidateQueries({queryKey:["wa-conversations"]}),
+          qc.invalidateQueries({queryKey:phone?["wa-messages",phone]:["wa-messages"]})
+        ]);
+        return data;
+      } finally {syncRequestsRef.current.delete(key);}
+    })();
+    syncRequestsRef.current.set(key,request);
+    return request;
+  };
+
+  const pollHistory=(phone?:string|null)=>{
+    if(document.visibilityState!=="visible"||manualRefreshRef.current) return;
+    void syncWapiHistory(phone).catch(e=>console.warn("W-API history sync failed",e));
+  };
+
+  const handleRefresh=async()=>{
+    if(!me||!operatorReady||manualRefreshRef.current)return;
+    manualRefreshRef.current=true;setRefreshing(true);
+    const phone=selectedPhone&&mayOpenThread?selectedPhone:null;
     try {
-      const body = isPhoneSync
-        ? { phone, messagesPerChat: 40 }
-        : { maxChats: 35, messagesPerChat: 12 };
-      const { data, error } = await supabase.functions.invoke("wapi-import", { body });
-      if (error || data?.error) throw new Error(error?.message || data?.error);
-      qc.invalidateQueries({ queryKey: ["wa-conversations"] });
-      if (selectedPhone) qc.invalidateQueries({ queryKey: ["wa-messages", selectedPhone] });
-    } catch (e) {
-      // Silent by design: webhook is still primary; polling is a safety net.
-      console.warn("W-API history sync failed", e);
-    } finally {
-      runningRef.current = false;
-    }
+      const tasks=[syncWapiHistory()];
+      if(phone) tasks.push(syncWapiHistory(phone));
+      const outcomes=await Promise.allSettled(tasks);
+      // Always refresh database data, even if the provider is unavailable.
+      const results=await Promise.allSettled([refetchConvos({throwOnError:true}),...(phone?[refetchMessages({throwOnError:true})]:[])]);
+      if(results.some(r=>r.status==="rejected")) throw new Error("Não foi possível recarregar os dados do CRM.");
+      const failures=outcomes.filter(r=>r.status==="rejected");
+      const partial=outcomes.some(r=>r.status==="fulfilled" && (Number(r.value?.error_count||0)>0 || (r.value?.errors?.length||0)>0 || Number(r.value?.chats_processed)<Number(r.value?.chats_found)));
+      if(failures.length||partial){
+        const first=failures[0] as PromiseRejectedResult|undefined;
+        toast.warning("CRM recarregado, mas a sincronização com o WhatsApp ficou incompleta."+ (first?.reason?.message?" "+first.reason.message:""));
+        return;
+      }
+      setLastRefreshAt(new Date());
+      toast.success("Conversas e mensagens atualizadas pelo WhatsApp.");
+    }catch(e:any){toast.error(e.message||"Falha ao atualizar o CRM");}
+    finally{manualRefreshRef.current=false;setRefreshing(false);}
   };
 
   useEffect(() => {
-    const initial = window.setTimeout(() => syncWapiHistory(), 2500);
-    const timer = window.setInterval(() => syncWapiHistory(), 20000);
-    return () => {
-      window.clearTimeout(initial);
-      window.clearInterval(timer);
-    };
+    if(!me||!operatorReady)return;
+    const initial=window.setTimeout(()=>pollHistory(),2500);
+    const timer=window.setInterval(()=>pollHistory(),20000);
+    return ()=>{window.clearTimeout(initial);window.clearInterval(timer);};
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  },[me,operatorReady]);
 
-  useEffect(() => {
-    if (!selectedPhone || !mayOpenThread) return;
-    syncWapiHistory(selectedPhone);
-    const timer = window.setInterval(() => syncWapiHistory(selectedPhone), 10000);
-    return () => window.clearInterval(timer);
+  useEffect(()=>{
+    if(!selectedPhone||!mayOpenThread)return;
+    pollHistory(selectedPhone);
+    const timer=window.setInterval(()=>pollHistory(selectedPhone),10000);
+    return ()=>window.clearInterval(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedPhone, mayOpenThread]);
+  },[selectedPhone,mayOpenThread]);
 
   // Team members (admins + moderators) for assignment
   const { data: team = [] } = useQuery({
@@ -844,11 +878,14 @@ export default function AdminWhatsAppCRM() {
             <Zap className="size-[14px]" /> Respostas rápidas
           </button>
           <button
-            onClick={() => { refetchConvos(); refetchMessages(); }}
+            onClick={handleRefresh}
+            disabled={refreshing || !me || !operatorReady}
+            aria-busy={refreshing}
+            title={lastRefreshAt ? "Última sincronização manual: "+lastRefreshAt.toLocaleTimeString("pt-BR") : "Sincronizar com o WhatsApp"}
             className="h-9 px-3.5 rounded-[14px] text-white hover:-translate-y-[1px] active:scale-[0.98] transition-all duration-[180ms] flex items-center gap-1.5 text-[12.5px] shadow-[0_8px_20px_-10px_rgba(229,72,77,0.55)]"
             style={{ background: "linear-gradient(180deg,#E5484D 0%,#C42026 100%)" }}
           >
-            <RefreshCw className="size-[14px]" /> Atualizar
+            <RefreshCw className={`size-[14px] ${refreshing ? "animate-spin" : ""}`} /> {refreshing ? "Atualizando..." : "Atualizar"}
           </button>
         </div>
       </div>
