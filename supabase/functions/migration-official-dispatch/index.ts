@@ -1,7 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.97.0";
 const headers={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization, x-client-info, apikey, content-type","Access-Control-Allow-Methods":"POST, OPTIONS","Content-Type":"application/json","Cache-Control":"no-store"};
 const reply=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers});
-const bodyText="Olá! Aqui é a equipe FBFlix. Seu acesso à nova plataforma ainda está pendente. Para continuar utilizando sua conta e os serviços contratados, acesse https://fbflix.com.br/migrar e informe seu e-mail cadastrado. Nunca envie sua senha ou código de verificação pelo WhatsApp.";
+const bodyText="Olá! Aqui é a equipe FBFLIX. Atualizamos nossa plataforma e queremos ajudar você a retomar o acesso. Podemos orientar você na reativação da sua conta? Acesse: https://fbflix.com.br/auth";
 const templateName=()=>Deno.env.get("MIGRATION_META_TEMPLATE_NAME")||"";
 const token=()=>Deno.env.get("MIGRATION_META_ACCESS_TOKEN")||"";
 const phoneId=()=>Deno.env.get("MIGRATION_META_PHONE_NUMBER_ID")||"";
@@ -21,11 +21,12 @@ Deno.serve(async(req)=>{
  if(req.method!=="POST")return reply({error:"Método inválido"},405);
  const admin=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
  let body:any;try{body=await req.json();}catch{return reply({error:"JSON inválido"},400);}
- const secret=Deno.env.get("MIGRATION_DISPATCH_CRON_SECRET")||"";
  const action=body?.action;
- if(action==="tick"){
+ if(action==="tick"||action==="probe"){
    const provided=req.headers.get("x-migration-cron-secret")||"";
-   if(secret.length<32||provided!==secret)return reply({error:"Acesso negado"},403);
+   if(provided.length<32)return reply({error:"Acesso negado"},403);
+   const auth=await admin.rpc("migration_dispatch_scheduler_check",{p_secret:provided});
+   if(auth.error||auth.data!==true)return reply({error:"Acesso negado"},403);
  }else{
    const bearer=req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
    if(!bearer)return reply({error:"Sessão obrigatória"},401);
@@ -36,13 +37,16 @@ Deno.serve(async(req)=>{
    if(action!=="verify"&&action!=="start")return reply({error:"Ação inválida"},400);
  }
  let verified=false;try{verified=await verify();}catch{}
- if(action==="verify")return reply({verified,template:templateName(),scheduler_configured:secret.length>=32,expected_body:bodyText});
+ if(action==="verify"||action==="probe"){
+   const ready=await admin.rpc("migration_dispatch_scheduler_check",{p_secret:null});
+   return reply({verified,template:templateName(),scheduler_configured:!ready.error&&ready.data===true,expected_body:bodyText,channel_configured:!!(token()&&waba()&&phoneId()&&templateName())});
+ }
  if(!verified){
    if(action==="tick")await admin.from("migration_dispatch_control").update({enabled:false,updated_at:new Date().toISOString()}).eq("singleton",true);
    return reply({error:"Número ou modelo transacional aprovado não confirmado"},409);
  }
  if(action==="start"){
-   const {data,error}=await admin.rpc("migration_dispatch_start",{p_scheduler_secret:secret});
+   const {data,error}=await admin.rpc("migration_dispatch_start_verified");
    if(error||data!==true)return reply({error:"Fila elegível vazia ou segredo do agendador não configurado"},409);
    return reply({enabled:true});
  }
