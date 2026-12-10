@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import MigrationDispatchPanel from "./MigrationDispatchPanel";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,7 +16,6 @@ type ReviewRow={email:string;full_name:string|null;phone_hint:string|null;consen
 type ReviewFilter="eligible"|"contacted"|"revoked";
 type MonitorControl={paused:boolean;updated_at:string;dispatch_enabled:boolean};
 type Snapshot={checked_at:string;pending:number;eligible:number;contacted:number;authorized:number};
-type ChannelCheck={configured:boolean;verified:boolean;reason:string;template_name?:string;phone_verified?:boolean;template_approved?:boolean};
 export default function MigrationAutomationPanel() {
   const [stats,setStats]=useState<Readiness|null>(null);
   const [review,setReview]=useState<{total:number;rows:ReviewRow[]}|null>(null);
@@ -26,9 +26,6 @@ export default function MigrationAutomationPanel() {
   const [control,setControl]=useState<MonitorControl|null>(null);
   const [controlBusy,setControlBusy]=useState(false);
   const [history,setHistory]=useState<Snapshot[]>([]);
-  const [channel,setChannel]=useState<ChannelCheck|null>(null);
-  const [checking,setChecking]=useState(false);
-  const [channelError,setChannelError]=useState("");
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState("");
   const [email,setEmail]=useState("");
@@ -74,15 +71,6 @@ export default function MigrationAutomationPanel() {
   }
   useEffect(()=>{void refresh();void loadControl();},[]);
   useEffect(()=>{void loadReview(filter,offset);},[filter,offset]);
-  async function validateChannel(){
-    setChecking(true);setChannelError("");setChannel(null);
-    try{
-      const {data,error}=await supabase.functions.invoke("migration-meta-check",{body:{}});
-      if(error){let reason="Não foi possível consultar a Meta.";try{const payload=await (error as any).context?.json();reason=payload?.reason||payload?.error||reason;}catch{}throw new Error(reason);}
-      setChannel(data as ChannelCheck);
-    }catch(e:any){setChannelError(e.message||"Falha na verificação");}
-    finally{setChecking(false);}
-  }
   async function record(){
     if(saving||!confirmed||!email.trim()||evidence.trim().length<8)return;
     setSaving(true);
@@ -94,28 +82,21 @@ export default function MigrationAutomationPanel() {
     }catch(e:any){toast.error(e.message||"Não foi possível registrar");}
     finally{setSaving(false);}
   }
-  const cards=[["Pendentes",stats?.pending],["Com telefone válido (formato)",stats?.valid_phone],["Autorização registrada",stats?.authorized],["Sem autorização confirmada",stats?.missing_consent],["Descadastrados",stats?.revoked],["Já contatados",stats?.contacted],["Elegíveis em prévia",stats?.eligible],["Enviados pela rotina",stats?.sent]] as const;
+  const cards=[["Pendentes",stats?.pending],["Com telefone válido (formato)",stats?.valid_phone],["Autorização registrada",stats?.authorized],["Sem autorização confirmada",stats?.missing_consent],["Descadastrados",stats?.revoked],["Já contatados",stats?.contacted],["Elegíveis em prévia",stats?.eligible]] as const;
   return <div className="space-y-4">
+    <MigrationDispatchPanel />
     <Card><CardContent className="p-4 space-y-4">
       <div className="flex flex-wrap items-center gap-2 justify-between">
-        <div className="flex items-center gap-2"><ShieldCheck className="size-5 text-primary"/><h2 className="font-semibold">Migração Automática</h2><Badge variant="outline">Pausada — preparação</Badge></div>
+        <div className="flex items-center gap-2"><ShieldCheck className="size-5 text-primary"/><h2 className="font-semibold">Migração Automática</h2><Badge variant="outline">Monitoramento</Badge></div>
         <Button size="sm" variant="outline" disabled={loading} onClick={()=>{void refresh();void loadControl();void loadReview(filter,offset);}}><RefreshCw className={`size-4 mr-1 ${loading?"animate-spin":""}`}/>Atualizar</Button>
       </div>
-      <p className="text-sm text-muted-foreground">O monitoramento de elegibilidade é agendado a cada hora no período abaixo. Nenhum envio automático está ativo. A verificação oficial não dispara mensagens.</p>
+      <p className="text-sm text-muted-foreground">O monitoramento de elegibilidade é agendado a cada hora no período abaixo. O estado dos disparos é exibido na fila de notificações acima. A verificação não dispara mensagens.</p>
       <div className="flex flex-wrap items-center gap-2"><Badge variant="outline">{control?control.paused?"Monitoramento pausado":"Monitoramento habilitado":"Consultando monitoramento"}</Badge><Button size="sm" variant="outline" disabled={!control||controlBusy} onClick={toggleMonitor}>{controlBusy?"Alterando...":control?.paused?"Retomar monitoramento":"Pausar monitoramento"}</Button></div>
       {error&&<p role="alert" className="text-destructive text-sm">{error}</p>}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {cards.map(([label,value])=><div key={label} className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="text-xl font-semibold">{loading?"…":value?.toLocaleString("pt-BR")??"—"}</p></div>)}
       </div>
-      <div className="rounded-lg border p-3 text-sm space-y-1"><p className="font-medium">Janela de acompanhamento (somente consulta)</p><p>Segunda 08h até domingo 12h · horário de Brasília. Limite de envio previsto: 10/hora, não ativo.</p><p className="text-muted-foreground">Clientes com acesso registrado, já contatados, sem autorização ou com telefone compartilhado entre pendentes ficam fora da prévia de elegibilidade.</p></div>
-    </CardContent></Card>
-    <Card><CardContent className="p-4 space-y-3">
-      <h3 className="font-semibold">Canal oficial do WhatsApp</h3>
-      <p className="text-sm text-muted-foreground">Verifica o número da conta comercial e o modelo de mensagem aprovado pela Meta. Credenciais são configuradas somente no backend.</p>
-      <Button size="sm" variant="outline" disabled={checking} onClick={validateChannel}>{checking?"Verificando...":"Verificar canal oficial"}</Button>
-      {channelError&&<p role="alert" className="text-sm text-destructive">{channelError}</p>}
-      {channel&&<p className="text-sm"><Badge variant="outline">{channel.verified?"Verificado":"Não verificado"}</Badge> {channel.reason}</p>}
-      <p className="text-xs text-muted-foreground">Envio automático permanece desligado.</p>
+      <div className="rounded-lg border p-3 text-sm space-y-1"><p className="font-medium">Janela de acompanhamento (somente consulta)</p><p>Segunda 08h até domingo 12h · horário de Brasília. A fila de notificações possui controle próprio.</p><p className="text-muted-foreground">Clientes com acesso registrado, já contatados, sem autorização ou com telefone compartilhado entre pendentes ficam fora da prévia de elegibilidade.</p></div>
     </CardContent></Card>
     <Card><CardContent className="p-4 space-y-3">
       <h3 className="font-semibold">Conferência individual dos clientes pendentes</h3>
