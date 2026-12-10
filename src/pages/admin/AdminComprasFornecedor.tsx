@@ -196,6 +196,7 @@ export default function AdminComprasFornecedor() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
   const [accountsReady, setAccountsReady] = useState(false);
+  const [batchLoadedAt,setBatchLoadedAt]=useState<Date|null>(null);
   const [loadErrors, setLoadErrors] = useState<string[]>([]);
   const loadVersion = useRef(0);
   const runningLoad = useRef(false);
@@ -213,6 +214,11 @@ export default function AdminComprasFornecedor() {
   const [batchSearch, setBatchSearch] = useState("");
   const [batchIdFilter, setBatchIdFilter] = useState<string>("all");
   const [batchReviewedFilter, setBatchReviewedFilter] = useState<string>("all"); // all | reviewed | not_reviewed
+  const clearBatchFilters = () => {
+    setBatchDateFrom(""); setBatchDateTo(""); setBatchSupplierFilter("all");
+    setBatchSearch(""); setBatchIdFilter("all"); setBatchReviewedFilter("all");
+  };
+  const hasBatchFilters=!!(batchDateFrom||batchDateTo||batchSupplierFilter!=="all"||batchSearch||batchIdFilter!=="all"||batchReviewedFilter!=="all");
 
   // Convert a timestamp to YYYY-MM-DD in Brazil timezone (America/Sao_Paulo, UTC-3)
   const toBrazilDate = (ts: string | null | undefined): string => {
@@ -220,10 +226,11 @@ export default function AdminComprasFornecedor() {
     const d = new Date(ts);
     if (isNaN(d.getTime())) return "";
     // pt-BR locale with sv-SE-style ISO output via en-CA
-    return new Intl.DateTimeFormat("en-CA", {
-      timeZone: "America/Sao_Paulo",
-      year: "numeric", month: "2-digit", day: "2-digit",
-    }).format(d);
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
+    }).formatToParts(d);
+    const part=(type:string)=>parts.find(p=>p.type===type)?.value || "";
+    return `${part("year")}-${part("month")}-${part("day")}`;
   };
 
   const todayBR = () => toBrazilDate(new Date().toISOString());
@@ -299,6 +306,7 @@ export default function AdminComprasFornecedor() {
         apply("Lotes", supabase.from("supplier_batches").select("*").order("created_at", { ascending: false }), result => {
           if (result.error) throw result.error;
           setBatches((result.data || []) as Batch[]);
+          setBatchLoadedAt(new Date());
         }),
         apply("Contas", loadAllSupplierAccounts(), result => {
           setAccounts(result.map(normalizeAccountCredentials));
@@ -443,6 +451,12 @@ export default function AdminComprasFornecedor() {
     }).sort((a, b) => b.taxa - a.taxa);
   }, [suppliers, accounts]);
 
+  const accountsByBatch = useMemo(() => {
+    const index=new Map<string,Account[]>();
+    for(const account of accounts){const rows=index.get(account.batch_id)||[];rows.push(account);index.set(account.batch_id,rows);}
+    return index;
+  },[accounts]);
+
   const batchStats = useMemo(() => {
     return batches
       .filter((b) => {
@@ -453,7 +467,7 @@ export default function AdminComprasFornecedor() {
         if (batchSearch.trim()) {
           const q = batchSearch.toLowerCase();
           const supplierName = (supplierMap[b.supplier_id]?.name || "").toLowerCase();
-          const batchAccounts = accounts.filter((a) => a.batch_id === b.id);
+          const batchAccounts = accountsByBatch.get(b.id) || [];
           const hasAccountMatch = batchAccounts.some((a) =>
             [a.login, a.profile_link, a.notes]
               .filter(Boolean)
@@ -468,8 +482,7 @@ export default function AdminComprasFornecedor() {
         return true;
       })
       .map((b) => {
-        const bAccs = accounts
-          .filter((a) => a.batch_id === b.id)
+        const bAccs = [...(accountsByBatch.get(b.id) || [])]
           .sort((a, z) => (z.created_at || "").localeCompare(a.created_at || ""));
         const total = bAccs.length;
         const apr = bAccs.filter((a) => a.status === "aprovado").length;
@@ -490,7 +503,7 @@ export default function AdminComprasFornecedor() {
         };
       })
       .sort((a, z) => (z.purchased_at || z.created_at || "").localeCompare(a.purchased_at || a.created_at || ""));
-  }, [batches, accounts, batchDateFrom, batchDateTo, batchSupplierFilter, batchSearch, batchIdFilter, batchReviewedFilter, supplierMap]);
+  }, [batches, accountsByBatch, batchDateFrom, batchDateTo, batchSupplierFilter, batchSearch, batchIdFilter, batchReviewedFilter, supplierMap]);
 
   const worstBatch = useMemo(() => {
     return [...batchStats].filter((b) => b.total > 0).sort((a, z) => z.taxaProb - a.taxaProb)[0];
@@ -744,7 +757,7 @@ export default function AdminComprasFornecedor() {
       </div>
 
       {loadErrors.length > 0 && <Card role="alert" className="bg-amber-500/10 border-amber-500/30"><CardContent className="p-3 text-xs text-amber-300 space-y-1"><p className="font-semibold">Carregamento incompleto. Os dados disponíveis foram preservados; os totais podem estar desatualizados.</p>{loadErrors.map(error => <p key={error}>{error}</p>)}<Button size="sm" variant="outline" disabled={loading} onClick={loadAll}>Tentar novamente</Button></CardContent></Card>}
-      <Tabs value={tab} onValueChange={setTab} className="w-full">
+      <Tabs value={tab} onValueChange={value=>{if(value==="batches"&&tab!=="batches") clearBatchFilters();setTab(value);}} className="w-full">
         <TabsList className="bg-white/5 border border-white/10">
           <TabsTrigger value="dashboard" className="data-[state=active]:bg-primary data-[state=active]:text-white">
             <BarChart3 className="size-4 mr-1.5" /> Dashboard
@@ -971,21 +984,16 @@ export default function AdminComprasFornecedor() {
                   onChange={(e) => setBatchDateTo(e.target.value)}
                   className="h-8 w-[150px] bg-white/5 border-white/10 [color-scheme:dark]"
                 />
-                {(batchDateFrom || batchDateTo || batchSupplierFilter !== "all" || batchSearch || batchIdFilter !== "all" || batchReviewedFilter !== "all") && (
-                  <Button size="sm" variant="ghost" className="h-8 text-xs" onClick={() => {
-                    setBatchDateFrom(""); setBatchDateTo("");
-                    setBatchSupplierFilter("all"); setBatchSearch("");
-                    setBatchIdFilter("all"); setBatchReviewedFilter("all");
-                  }}>
-                    Limpar tudo
-                  </Button>
-                )}
-                <span className="ml-auto text-xs text-white/50">
-                  {batchStats.length} de {batches.length} lotes
+                <Button size="sm" variant="outline" className="h-8 text-xs" onClick={clearBatchFilters}>
+                  Todos os lotes
+                </Button>
+                <span className="ml-auto text-xs text-white/70">
+                  {batchStats.length} de {batches.length} lotes {hasBatchFilters ? "• filtros ativos" : "• sem filtros"}
                 </span>
               </div>
             </CardContent>
           </Card>
+          {batchLoadedAt && <p className="text-xs text-white/50" role="status">Consulta de lotes concluída: {batches.length} registros recebidos às {batchLoadedAt.toLocaleTimeString("pt-BR")}. {hasBatchFilters ? "Use Todos os lotes para limpar a seleção." : "Listagem sem filtros."}</p>}
           {!loading && !loadErrors.length && suppliers.length === 0 && (
             <Card className="bg-amber-500/10 border-amber-500/30">
               <CardContent className="p-3 text-xs text-amber-300">Cadastre um fornecedor antes de criar lotes.</CardContent>
