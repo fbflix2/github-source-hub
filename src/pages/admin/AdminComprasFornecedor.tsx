@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -195,6 +195,10 @@ export default function AdminComprasFornecedor() {
   const [batches, setBatches] = useState<Batch[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
+  const [accountsReady, setAccountsReady] = useState(false);
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
+  const loadVersion = useRef(0);
+  const runningLoad = useRef(false);
 
   // Filters
   const [filterSupplier, setFilterSupplier] = useState<string>("all");
@@ -270,36 +274,59 @@ export default function AdminComprasFornecedor() {
     return result;
   };
 
+  // Load batches independently: a failed or slow account request must not hide the batch list.
   const loadAll = async () => {
+    const version = ++loadVersion.current;
+    runningLoad.current = true;
     setLoading(true);
+    setLoadErrors([]);
+    const problems: string[] = [];
+    const apply = async <T,>(label: string, request: PromiseLike<T>, success: (value: T) => void) => {
+      try {
+        const value = await request;
+        if (loadVersion.current === version) success(value);
+      } catch (error: any) {
+        problems.push(label + ": " + (error?.message || "Falha na consulta"));
+        if (loadVersion.current === version) setLoadErrors([...problems]);
+      }
+    };
     try {
-      const [s, b, allAccounts] = await Promise.all([
-        supabase.from("suppliers").select("*").order("created_at", { ascending: false }),
-        supabase.from("supplier_batches").select("*").order("created_at", { ascending: false }),
-        loadAllSupplierAccounts(),
+      await Promise.all([
+        apply("Fornecedores", supabase.from("suppliers").select("*").order("created_at", { ascending: false }), result => {
+          if (result.error) throw result.error;
+          setSuppliers((result.data || []) as Supplier[]);
+        }),
+        apply("Lotes", supabase.from("supplier_batches").select("*").order("created_at", { ascending: false }), result => {
+          if (result.error) throw result.error;
+          setBatches((result.data || []) as Batch[]);
+        }),
+        apply("Contas", loadAllSupplierAccounts(), result => {
+          setAccounts(result.map(normalizeAccountCredentials));
+          setAccountsReady(true);
+        }),
       ]);
-      if (s.error) throw s.error;
-      if (b.error) throw b.error;
-      setSuppliers((s.data || []) as Supplier[]);
-      setBatches((b.data || []) as Batch[]);
-      setAccounts(allAccounts.map(normalizeAccountCredentials));
-    } catch (err: any) {
-      toast.error("Erro ao carregar: " + err.message);
     } finally {
-      setLoading(false);
+      if (loadVersion.current === version) {
+        setLoading(false);
+        runningLoad.current = false;
+        if (problems.length) toast.error("Carregamento parcial. Confira o aviso na tela.");
+      }
     }
   };
 
-  useEffect(() => { loadAll(); }, []);
-
   useEffect(() => {
-    const onFocus = () => void loadAll();
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onFocus);
-    const interval = window.setInterval(() => void loadAll(), 30000);
+    void loadAll();
+    const refreshVisible = () => {
+      if (document.visibilityState === "visible" && !runningLoad.current) void loadAll();
+    };
+    window.addEventListener("focus", refreshVisible);
+    document.addEventListener("visibilitychange", refreshVisible);
+    const interval = window.setInterval(refreshVisible, 30000);
     return () => {
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onFocus);
+      loadVersion.current++;
+      runningLoad.current = false;
+      window.removeEventListener("focus", refreshVisible);
+      document.removeEventListener("visibilitychange", refreshVisible);
       window.clearInterval(interval);
     };
   }, []);
@@ -716,6 +743,7 @@ export default function AdminComprasFornecedor() {
         </div>
       </div>
 
+      {loadErrors.length > 0 && <Card role="alert" className="bg-amber-500/10 border-amber-500/30"><CardContent className="p-3 text-xs text-amber-300 space-y-1"><p className="font-semibold">Carregamento incompleto. Os dados disponíveis foram preservados; os totais podem estar desatualizados.</p>{loadErrors.map(error => <p key={error}>{error}</p>)}<Button size="sm" variant="outline" disabled={loading} onClick={loadAll}>Tentar novamente</Button></CardContent></Card>}
       <Tabs value={tab} onValueChange={setTab} className="w-full">
         <TabsList className="bg-white/5 border border-white/10">
           <TabsTrigger value="dashboard" className="data-[state=active]:bg-primary data-[state=active]:text-white">
@@ -915,8 +943,8 @@ export default function AdminComprasFornecedor() {
                     <SelectItem value="reviewed">Revisados</SelectItem>
                   </SelectContent>
                 </Select>
-                <Button onClick={loadAll} size="sm" variant="outline">
-                  Atualizar
+                <Button onClick={loadAll} size="sm" variant="outline" disabled={loading}>
+                  {loading ? "Atualizando..." : "Atualizar"}
                 </Button>
                 <Button onClick={() => setBatchModal({ open: true })} size="sm" disabled={suppliers.length === 0}>
                   <Plus className="size-4 mr-1" /> Novo lote
@@ -958,7 +986,7 @@ export default function AdminComprasFornecedor() {
               </div>
             </CardContent>
           </Card>
-          {suppliers.length === 0 && (
+          {!loading && !loadErrors.length && suppliers.length === 0 && (
             <Card className="bg-amber-500/10 border-amber-500/30">
               <CardContent className="p-3 text-xs text-amber-300">Cadastre um fornecedor antes de criar lotes.</CardContent>
             </Card>
@@ -1022,11 +1050,11 @@ export default function AdminComprasFornecedor() {
                         <div className="grid grid-cols-2 gap-2 text-center">
                           <div className="bg-white/5 p-2 rounded">
                             <div className="text-xs text-white/50">Contas</div>
-                            <div className="font-bold">{b.total}</div>
+                            <div className="font-bold">{accountsReady ? b.total : "—"}</div>
                           </div>
                           <div className="bg-emerald-500/10 p-2 rounded">
                             <div className="text-xs text-emerald-400">Aprov.</div>
-                            <div className="font-bold text-emerald-400">{b.taxaApr.toFixed(0)}%</div>
+                            <div className="font-bold text-emerald-400">{accountsReady ? b.taxaApr.toFixed(0) + "%" : "—"}</div>
                           </div>
                         </div>
                         <div className="space-y-1.5">
@@ -1074,7 +1102,7 @@ export default function AdminComprasFornecedor() {
                             </div>
                             );
                           })() : (
-                            <div className="rounded-md border border-dashed border-white/10 px-2 py-2 text-[11px] text-white/45">Nenhum item vinculado a este lote ainda.</div>
+                            <div className="rounded-md border border-dashed border-white/10 px-2 py-2 text-[11px] text-white/45">{!accountsReady ? (loading ? "Carregando itens..." : "Itens indisponíveis. Atualize a consulta.") : "Nenhum item vinculado a este lote ainda."}</div>
                           )}
                         </div>
                         <Button size="sm" variant="outline" className="w-full" onClick={() => {
@@ -1099,9 +1127,9 @@ export default function AdminComprasFornecedor() {
                 </div>
               </div>
             ))}
-            {batchStats.length === 0 && suppliers.length > 0 && (
+            {batchStats.length === 0 && (
               <Card className="bg-white/5 border-white/10 col-span-full">
-                <CardContent className="p-6 text-center text-sm text-white/50">Nenhum lote encontrado com os filtros atuais</CardContent>
+                <CardContent className="p-6 text-center text-sm text-white/50">{loading ? "Carregando lotes..." : loadErrors.length ? "Não foi possível concluir a consulta de lotes. Tente novamente." : "Nenhum lote encontrado com os filtros atuais"}</CardContent>
               </Card>
             )}
           </div>
