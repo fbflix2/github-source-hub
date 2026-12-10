@@ -214,11 +214,13 @@ export default function AdminComprasFornecedor() {
   const [batchSearch, setBatchSearch] = useState("");
   const [batchIdFilter, setBatchIdFilter] = useState<string>("all");
   const [batchReviewedFilter, setBatchReviewedFilter] = useState<string>("all"); // all | reviewed | not_reviewed
+  const [hideFullyApproved, setHideFullyApproved] = useState(false);
   const clearBatchFilters = () => {
+    setHideFullyApproved(false);
     setBatchDateFrom(""); setBatchDateTo(""); setBatchSupplierFilter("all");
     setBatchSearch(""); setBatchIdFilter("all"); setBatchReviewedFilter("all");
   };
-  const hasBatchFilters=!!(batchDateFrom||batchDateTo||batchSupplierFilter!=="all"||batchSearch||batchIdFilter!=="all"||batchReviewedFilter!=="all");
+  const hasBatchFilters=!!(batchDateFrom||batchDateTo||batchSupplierFilter!=="all"||batchSearch||batchIdFilter!=="all"||batchReviewedFilter!=="all"||hideFullyApproved);
 
   // Convert a timestamp to YYYY-MM-DD in Brazil timezone (America/Sao_Paulo, UTC-3)
   const toBrazilDate = (ts: string | null | undefined): string => {
@@ -506,14 +508,21 @@ export default function AdminComprasFornecedor() {
       .sort((a, z) => (z.purchased_at || z.created_at || "").localeCompare(a.purchased_at || a.created_at || ""));
   }, [batches, accountsByBatch, batchDateFrom, batchDateTo, batchSupplierFilter, batchSearch, batchIdFilter, batchReviewedFilter, supplierMap]);
 
+  // Use exact counts, not rounded percentages; empty batches are not fully approved.
+  const approvalDataAvailable = accountsReady && !loadErrors.some(error => error.startsWith("Contas:"));
+  const visibleBatchStats = useMemo(() => hideFullyApproved && approvalDataAvailable
+    ? batchStats.filter(b => !(b.total > 0 && b.aprovado === b.total))
+    : batchStats, [batchStats, hideFullyApproved, approvalDataAvailable]);
+  const hiddenApprovedCount = batchStats.length - visibleBatchStats.length;
+
   const worstBatch = useMemo(() => {
     return [...batchStats].filter((b) => b.total > 0).sort((a, z) => z.taxaProb - a.taxaProb)[0];
   }, [batchStats]);
 
   const groupedBatchStats = useMemo(() => {
-    const groups = new Map<string, typeof batchStats>();
+    const groups = new Map<string, typeof visibleBatchStats>();
 
-    batchStats.forEach((batch) => {
+    visibleBatchStats.forEach((batch) => {
       const key = batch.purchaseDateKey || "Sem data";
       const current = groups.get(key) || [];
       current.push(batch);
@@ -524,7 +533,7 @@ export default function AdminComprasFornecedor() {
       date,
       batches: groupBatches.sort((a, z) => (z.purchased_at || z.created_at || "").localeCompare(a.purchased_at || a.created_at || "")),
     }));
-  }, [batchStats]);
+  }, [visibleBatchStats]);
 
   // ===== Quick action =====
   const quickUpdate = async (id: string, patch: Partial<Account>) => {
@@ -988,8 +997,12 @@ export default function AdminComprasFornecedor() {
                 <Button size="sm" variant="outline" className="h-8 text-xs" onClick={clearBatchFilters}>
                   Todos os lotes
                 </Button>
+                <div className="flex items-center gap-2 rounded-md border border-white/10 px-2.5 py-1.5">
+                  <Switch id="hide-fully-approved-batches" checked={hideFullyApproved} onCheckedChange={setHideFullyApproved} disabled={!approvalDataAvailable} />
+                  <Label htmlFor="hide-fully-approved-batches" className="text-xs cursor-pointer">Ocultar lotes 100% aprovados</Label>
+                </div>
                 <span className="ml-auto text-xs text-white/70">
-                  {batchStats.length} de {batches.length} lotes {hasBatchFilters ? "• filtros ativos" : "• sem filtros"}
+                  {visibleBatchStats.length} de {batches.length} lotes {hasBatchFilters ? "• filtros ativos" : "• sem filtros"}{hiddenApprovedCount > 0 ? ` • ${hiddenApprovedCount} lotes 100% ocultos` : ""}
                 </span>
               </div>
             </CardContent>
@@ -1136,9 +1149,9 @@ export default function AdminComprasFornecedor() {
                 </div>
               </div>
             ))}
-            {batchStats.length === 0 && (
+            {visibleBatchStats.length === 0 && (
               <Card className="bg-white/5 border-white/10 col-span-full">
-                <CardContent className="p-6 text-center text-sm text-white/50">{loading ? "Carregando lotes..." : loadErrors.length ? "Não foi possível concluir a consulta de lotes. Tente novamente." : "Nenhum lote encontrado com os filtros atuais"}</CardContent>
+                <CardContent className="p-6 text-center text-sm text-white/50">{loading ? "Carregando lotes..." : loadErrors.length ? "Não foi possível concluir a consulta de lotes. Tente novamente." : hiddenApprovedCount > 0 ? "Todos os lotes encontrados estão 100% aprovados. Desative o filtro para visualizá-los." : "Nenhum lote encontrado com os filtros atuais"}</CardContent>
               </Card>
             )}
           </div>
