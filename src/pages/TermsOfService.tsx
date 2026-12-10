@@ -25,7 +25,7 @@ export default function TermsOfService() {
       {/* Content */}
       <div className="container max-w-3xl mx-auto px-4 py-8">
         <h1 className="text-3xl font-bold mb-2">Termos de Serviço</h1>
-        <p className="text-muted-foreground text-sm mb-8">Última atualização: 26 de fevereiro de 2026</p>
+        <p className="text-muted-foreground text-sm mb-8">Última atualização: 10 de dezembro de 2026</p>
 
         <div className="space-y-8 text-sm leading-relaxed text-muted-foreground">
           <section>
@@ -58,6 +58,12 @@ export default function TermsOfService() {
               <li>É proibido compartilhar, vender ou transferir sua conta para terceiros.</li>
               <li>A FBFLIX reserva-se o direito de suspender ou encerrar contas que violem estes termos.</li>
             </ul>
+          </section>
+
+          <section>
+            <h2 className="text-lg font-semibold text-foreground mb-3">3.1. Comunicações Operacionais e WhatsApp</h2>
+            <p>O cliente deve manter um número de telefone válido e atualizado para viabilizar o atendimento e a segurança de sua conta. A FBFLIX poderá utilizar os canais de contato cadastrados para avisos necessários à prestação dos serviços, incluindo confirmações de pedidos, entregas, pagamentos, vencimentos de assinaturas e proxies, suporte, autenticação quando disponível, segurança, atualizações da plataforma e orientações de migração e recuperação de acesso.</p>
+            <p className="mt-2">O recebimento de mensagens pelo WhatsApp observará a autorização do titular e as regras do canal. Comunicações promocionais ou opcionais dependem de autorização específica, que pode ser revogada a qualquer momento pelos canais oficiais de atendimento. A recusa de comunicações opcionais não impede o acesso aos serviços contratados. Avisos essenciais poderão ser disponibilizados por outros canais adequados.</p>
           </section>
 
           <section>
