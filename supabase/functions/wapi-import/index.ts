@@ -299,12 +299,14 @@ Deno.serve(async (req) => {
 
     // 1) Fetch chats
     const rawChats: any[] = [];
+    const errors: string[] = [];
     let page = 1;
     const maxPages = Math.min(30, Math.max(3, Math.ceil(maxChats / 20) + 6));
     while (rawChats.length < maxChats && page <= maxPages) {
       const chatsRes = await wapiGet("/chats/fetch-chats", { page, perPage: 50 });
       if (!chatsRes.ok) {
         if (page === 1) return err(privileged ? `W-API /chats falhou (${chatsRes.status}): ${JSON.stringify(chatsRes.data).slice(0, 200)}` : "Falha ao sincronizar fila", 502);
+        errors.push(`Falha ao consultar página ${page}: ${chatsRes.status}`);
         break;
       }
       const pageChats: any[] = Array.isArray(chatsRes.data?.chats)
@@ -329,7 +331,6 @@ Deno.serve(async (req) => {
 
     let chatsProcessed = 0;
     let messagesInserted = 0;
-    const errors: string[] = [];
 
     for (const chat of rawChats.slice(0, maxChats)) {
       const phone = digits(chat.phone || chat.id || chat.chatId || chat.number || "");
@@ -364,6 +365,7 @@ Deno.serve(async (req) => {
       chats_found: rawChats.length,
       chats_processed: chatsProcessed,
       messages_inserted: messagesInserted,
+      error_count: errors.length,
       errors: privileged ? errors.slice(0, 20) : [],
     });
   } catch (e: any) {
