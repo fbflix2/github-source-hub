@@ -88,6 +88,105 @@ Deno.serve(async (req) => {
       return err("A W-API não respondeu à verificação de conversas.",502);
     }
   }
+  // Logs are available on W-API PRO, for up to 30 days.
+  // Only authenticated administrators can inspect or recover a page of historical events.
+  if (body.action === "history-preview" || body.action === "history-recover") {
+    if (!privileged) return err("Recuperação reservada à administração",403);
+    const page = Number(body.page ?? 1);
+    if (!Number.isSafeInteger(page) || page<1 || page>10000) return err("Página inválida");
+    const limit=10;
+    const isObj=(x:any)=>x!==null && typeof x==="object" && !Array.isArray(x);
+    const decode=(x:any)=>{if(typeof x!=="string")return x; if(x.length>2000000)return null;try{return JSON.parse(x);}catch{return null;}};
+    function findEvent(value:any,depth=0):any {
+      const x=decode(value);
+      if(!isObj(x)||depth>5)return null;
+      if(typeof x.event==="string" && x.messageId && isObj(x.msgContent))return x;
+      for(const key of ["payload","body","requestBody","request","data","log","webhookLog","content","json","webhookData","eventData"]) {
+        const result=findEvent(x[key],depth+1);if(result)return result;
+      }
+      return null;
+    }
+    function validPhone(value:any):string|null {
+      if(typeof value!=="string")return null;
+      const m=value.trim().match(/^\+?([1-9][0-9]{7,14})(?:@(?:s\.whatsapp\.net|c\.us))?$/i);
+      return m?m[1]:null;
+    }
+    function messageRow(event:any):any {
+      if(!event||event.instanceId!==WAPI_INSTANCE_ID||event.isGroup!==false)return null;
+      const name=String(event.event).toLowerCase();
+      const outgoing=name==="webhookdelivery" && (event.fromMe===true||event.fromApi===true);
+      const incoming=name==="webhookreceived" && event.fromMe===false;
+      if(!incoming&&!outgoing)return null;
+      const chatId=typeof event.chat?.id==="string"?event.chat.id:"";
+      const phone=validPhone(chatId)||(incoming && /^[0-9]+@lid$/.test(chatId)?validPhone(event.sender?.id):null);
+      if(!phone||phone===validPhone(event.connectedPhone)||typeof event.messageId!=="string"||!event.messageId.trim()||event.messageId.length>200)return null;
+      const moment=Number(event.moment);
+      if(!Number.isFinite(moment)||moment<=0)return null;
+      const ms=moment<1e12?moment*1000:moment;
+      if(ms<Date.now()-30*86400000||ms>Date.now()+300000)return null;
+      const content=event.msgContent;
+      if(content.protocolMessage||content.senderKeyDistributionMessage||content.secretEncryptedMessage)return null;
+      const kinds=["image","audio","video","document","sticker"];
+      const kind=kinds.find(k=>isObj(content[k+"Message"]))||"text";
+      const node=content[kind+"Message"];
+      const text=kind==="text"?(content.conversation??content.extendedTextMessage?.text):node?.caption;
+      if(kind==="text"&&(typeof text!=="string"||!text.trim()))return null;
+      const labels:Record<string,string>={image:"Imagem",audio:"Áudio",video:"Vídeo",document:"Documento",sticker:"Figurinha"};
+      const message=kind==="text"?text:((typeof text==="string"&&text.trim()?text+"\n":"")+"["+labels[kind]+" — mídia original não recuperada]");
+      return {phone,chat_id:chatId,wapi_message_id:event.messageId,from_me:outgoing,body:message,message_type:kind,created_at:new Date(ms).toISOString()};
+    }
+    try {
+      const response=await wapiGet("/webhook/fetch-webhook-logs",{page,perPage:limit});
+      const data=response.data;
+      if(!response.ok||data?.error===true||data?.success===false)return err("Não foi possível consultar os logs da W-API (recurso PRO). HTTP "+response.status,502);
+      const list=[data,data?.logs,data?.webhookLogs,data?.data,data?.data?.logs,data?.data?.webhookLogs,data?.data?.items,data?.items,data?.results].find(Array.isArray);
+      if(!list)return ok({success:true,mode:"history-preview",supported:false,page,reason:"Formato dos logs ainda não reconhecido",response_keys:Object.keys(data||{}).slice(0,15)});
+      if(list.length>50)return err("A W-API não respeitou o limite da página. Nenhuma mensagem importada.",502);
+      // Some list responses contain only metadata. Use the documented detail endpoint
+      // exclusively for IDs returned by the provider, never caller-supplied IDs.
+      let unresolved=0;
+      const rows:any[]=[];
+      for(let offset=0;offset<list.length;offset+=3){
+        const events=await Promise.all(list.slice(offset,offset+3).map(async(item:any)=>{
+          const direct=findEvent(item);
+          if(direct)return direct;
+          const id=item?.id??item?._id??item?.logId??item?.insertedId;
+          if(typeof id!=="string"||!(/^[a-zA-Z0-9_-]{1,100}$/).test(id))return null;
+          try {
+            const detail=await wapiGet("/webhook/get-webhook-log",{id});
+            return detail.ok?findEvent(detail.data):null;
+          }catch{return null;}
+        }));
+        for(const ev of events){if(!ev){unresolved++;continue;}const row=messageRow(ev);if(row)rows.push(row);}
+      }
+      const unique=[...new Map(rows.map(row=>[row.wapi_message_id,row])).values()];
+      let eligible:any[]=[];
+      let existingCount=0;
+      if(unique.length){
+        const [convos,messages]=await Promise.all([
+          admin.from("whatsapp_conversations").select("phone").in("phone",[...new Set(unique.map(x=>x.phone))]),
+          admin.from("whatsapp_messages").select("wapi_message_id").in("wapi_message_id",unique.map(x=>x.wapi_message_id))
+        ]);
+        if(convos.error||messages.error)return err("Não foi possível verificar duplicidades e conversas existentes",500);
+        const phones=new Set((convos.data||[]).map(x=>x.phone));
+        const ids=new Set((messages.data||[]).map(x=>x.wapi_message_id));
+        existingCount=unique.filter(x=>ids.has(x.wapi_message_id)).length;
+        eligible=unique.filter(x=>phones.has(x.phone)&&!ids.has(x.wapi_message_id));
+      }
+      let saved={inserted:0,duplicates:0,skipped:0};
+      if(body.action==="history-recover"&&eligible.length){
+        const {data:result,error}=await admin.rpc("crm_wa_recover_history",{p_rows:eligible});
+        if(error){console.error("History recovery RPC failed",error.code);return err("Falha ao gravar o lote histórico",500);}
+        saved=result;
+      }
+      const totalPages=Number(data?.totalPages??data?.data?.totalPages??data?.pagination?.totalPages);
+      const hasMore=Number.isSafeInteger(totalPages)&&totalPages>0?page<totalPages:list.length>=limit;
+      return ok({success:true,mode:body.action,supported:true,page,has_more:hasMore,logs:list.length,recognized:unique.length,unresolved,existing:existingCount,eligible:eligible.length,media_without_file:eligible.filter(x=>x.message_type!=="text").length,other_or_unmatched:Math.max(0,list.length-unresolved-existingCount-eligible.length),...saved});
+    } catch(e) {
+      console.error("W-API history check failed",e instanceof Error?e.name:"unknown");
+      return err("Falha ao consultar histórico. Nenhuma confirmação de recuperação foi recebida.",502);
+    }
+  }
   // Do not repeatedly call an unsupported endpoint or report a false import success.
   return err("A consulta direta de histórico não está disponível nesta integração. Novas mensagens chegam por webhook.",501);
 });
