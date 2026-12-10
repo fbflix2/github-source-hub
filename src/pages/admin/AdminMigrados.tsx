@@ -19,6 +19,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import MigrationStatsCards from "@/components/admin/migration/MigrationStatsCards";
+import MigrationAutomationPanel from "@/components/admin/migration/MigrationAutomationPanel";
 
 interface EnrichedUser {
   id: string;
@@ -301,6 +302,7 @@ export default function AdminMigrados() {
             </TabsTrigger>
             <TabsTrigger value="review" className="gap-1"><AlertCircle className="size-3.5" /> Em revisão ({counts.review})</TabsTrigger>
 
+            {isAdmin && <TabsTrigger value="automation">Migração Automática</TabsTrigger>}
           </TabsList>
           <div className="flex items-center gap-2">
             <div className="relative">
@@ -513,6 +515,7 @@ export default function AdminMigrados() {
             </TableBody>
           </EmptyOrTable>
         </TabsContent>
+        {isAdmin && <TabsContent value="automation" className="mt-4"><MigrationAutomationPanel /></TabsContent>}
       </Tabs>
 
       {/* Add manual dialog */}
