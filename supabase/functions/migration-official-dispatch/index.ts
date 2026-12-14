@@ -1,7 +1,20 @@
 import { createClient } from "npm:@supabase/supabase-js@2.97.0";
 const headers={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization, x-client-info, apikey, content-type","Access-Control-Allow-Methods":"POST, OPTIONS","Content-Type":"application/json","Cache-Control":"no-store"};
 const reply=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers});
-const bodyText="Olá! Aqui é a equipe FBFLIX. Atualizamos nossa plataforma e queremos ajudar você a retomar o acesso. Podemos orientar você na reativação da sua conta? Acesse: https://fbflix.com.br/auth";
+function migrationMessage(fullName:unknown){
+ const first=typeof fullName==="string"?fullName.trim().normalize("NFC").split(/\s+/)[0].toLocaleLowerCase("pt-BR"):"";
+ const valid=/^\p{L}[\p{L}'’-]{1,29}$/u.test(first)&&!["cliente","usuário","usuario","teste","admin","null","undefined","sem","não","nao","suporte","contato","nome"].includes(first);
+ const greeting=valid?"Olá, "+first.replace(/(^|[-'’])\p{L}/gu,s=>s.toLocaleUpperCase("pt-BR"))+"!":"Olá!";
+ return `${greeting} Tudo bem?
+
+Ainda está anunciando no Facebook Ads?
+
+Aqui é o Fabrício, da FBFLIX. Estou passando para avisar que finalizamos a atualização da nossa plataforma!
+
+Estamos entrando em contato com nossos clientes para ajudá-los a acessar a nova versão da FBFLIX.
+
+Vi que você ainda não reativou sua conta. Quer que a Yasmin, da nossa equipe de suporte, te ajude a reativar? É bem rapidinho!`;
+}
 type SupportCheck={configured:boolean;reachable:boolean;connected:boolean;phone:string|null};
 const digits=(v:unknown):string|null=>{
  if(typeof v!=="string")return null;
@@ -62,6 +75,11 @@ Deno.serve(async(req)=>{
    if(r.error||r.data!==true)throw new Error("Falha ao persistir resultado");
  }
  try{
+   const {data:recipient,error:recipientError}=await admin.from("migration_dispatch_jobs").select("user_id").eq("id",job.id).single();
+   if(recipientError||!recipient)throw new Error("Destinatário indisponível");
+   const {data:profile,error:profileError}=await admin.from("profiles").select("full_name").eq("user_id",recipient.user_id).single();
+   if(profileError)throw new Error("Perfil indisponível");
+   const bodyText=migrationMessage(profile?.full_name);
    const check=await admin.rpc("migration_dispatch_recheck",{p_id:job.id});
    if(check.error||check.data!==true){await finish("skipped",null,"no_longer_eligible");return reply({processed:false});}
    const r=await fetch("https://api.w-api.app/v1/message/send-text?"+new URLSearchParams({instanceId:Deno.env.get("WAPI_INSTANCE_ID")!}),{
