@@ -49,7 +49,7 @@ export default function MigrationDispatchPanel(){
      }
      const queue=await load("prepare");
      if(queue.enabled)return;
-     if(!queue.pending||!queue.eligible)throw new Error("Nenhum cliente elegível na fila. Confira os acessos e as autorizações abaixo.");
+     if(!queue.pending||!queue.eligible)throw new Error("Nenhum cliente elegível na fila. Confira os acessos e o histórico de contatos.");
      const check=await dispatch("verify");
      if(check?.provider!=="wapi"||!check.verified)throw new Error("Conexão da W-API não confirmada.");
      if(!check.scheduler_configured)throw new Error("Agendador de envios não configurado.");
@@ -63,7 +63,7 @@ export default function MigrationDispatchPanel(){
  const cards:[string,number|undefined][]=[["Elegíveis",state?.eligible],["Na fila",state?.pending],["Processando",state?.processing],["Aceitos pela W-API",state?.accepted],["Falhas",state?.failed],["Sem confirmação",state?.unknown],["Ignorados",state?.skipped],["Migraram depois",state?.migrated_after]];
  return <Card><CardContent className="p-4 space-y-4">
  <div className="flex items-center justify-between gap-2 flex-wrap"><h3 className="font-semibold">Fila de notificações de migração</h3><Badge variant="outline">{state?state.enabled?"Envios habilitados":"Envios pausados":"Consultando"}</Badge></div>
- <p className="text-sm text-muted-foreground">WhatsApp da FBFLIX · intervalo mínimo de 6 minutos · até 10 tentativas por hora. Somente clientes elegíveis com serviço vigente ou saldo, autorização registrada e acesso pendente. Aceito pela API não significa entregue.</p>
+ <p className="text-sm text-muted-foreground">WhatsApp da FBFLIX · intervalo mínimo de 6 minutos · até 10 tentativas por hora. A campanha de 14/12 inclui clientes da base com primeiro acesso pendente. Descadastros são respeitados. Aceito pela API não significa entregue.</p>
  {pollError&&<p role="alert">{pollError}</p>}
  {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">{cards.map(([label,value])=><div key={label} className="rounded-lg border p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="text-xl font-semibold">{value?.toLocaleString("pt-BR")??"—"}</p></div>)}</div>
