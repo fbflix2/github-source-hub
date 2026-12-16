@@ -93,15 +93,10 @@ GRANT EXECUTE ON FUNCTION public.safebm_reply_inbox(uuid) TO authenticated;
 
 CREATE FUNCTION public.safebm_verify_reply_webhook(p_secret text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
-SELECT auth.role()='service_role' AND EXISTS(SELECT 1 FROM private.safebm_reply_alert_config WHERE id=1 AND enabled) AND p_secret ~ '^[a-f0-9]{64}
-  SELECT 1 FROM public.wa_new_contact_notice_settings WHERE id=1 AND webhook_secret=p_secret
-);
-$$;
-REVOKE ALL ON FUNCTION public.safebm_verify_reply_webhook(text) FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION public.safebm_verify_reply_webhook(text) TO service_role;
- AND EXISTS(
-  SELECT 1 FROM public.wa_new_contact_notice_settings WHERE id=1 AND webhook_secret=p_secret
-);
+SELECT auth.role()='service_role'
+  AND EXISTS (SELECT 1 FROM private.safebm_reply_alert_config WHERE id=1 AND enabled)
+  AND p_secret ~ '^[a-f0-9]{64}$'
+  AND EXISTS (SELECT 1 FROM public.wa_new_contact_notice_settings WHERE id=1 AND webhook_secret=p_secret);
 $$;
 REVOKE ALL ON FUNCTION public.safebm_verify_reply_webhook(text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.safebm_verify_reply_webhook(text) TO service_role;
