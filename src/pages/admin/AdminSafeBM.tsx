@@ -1,3 +1,4 @@
+import { SafeBmNoticeBadge, useSafeBmNoticeBadges } from "@/components/admin/SafeBmNoticeBadge";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { supabase } from "@/integrations/supabase/client";
@@ -150,7 +151,7 @@ async function callSafeBmNotice(payload: Record<string, unknown>) {
   return data;
 }
 
-function SafeBmNoticeDialog({ vault, onClose }: { vault: SafeBmVault; onClose: () => void }) {
+function SafeBmNoticeDialog({ vault, onClose, onSent }: { vault: SafeBmVault; onClose: () => void; onSent: () => void }) {
   const [kind, setKind] = useState<NoticeKind>(getVaultProtectionWindow(vault).expired ? "expired" : "restricted");
   const [preview, setPreview] = useState<NoticePreview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -177,6 +178,7 @@ function SafeBmNoticeDialog({ vault, onClose }: { vault: SafeBmVault; onClose: (
       const result = await callSafeBmNotice({ mode:"send", vault_id:vault.id, notice_type:kind, confirmed_restriction:confirmedRestriction, expected_message:preview.message, expected_phone:preview.phone, request_id:requestId.current });
       if (result.warning) toast.warning(result.warning);
       else toast.success("Aviso enviado ao WhatsApp do cliente");
+      onSent();
       onClose();
     } catch (e: any) {
       setProblem(e.message + " Confira o histórico antes de solicitar outro envio.");
@@ -265,6 +267,9 @@ export default function AdminSafeBM() {
     const iv = setInterval(() => setTickCount(c => c + 1), 60000);
     return () => clearInterval(iv);
   }, []);
+
+  const [noticeRevision, setNoticeRevision] = useState(0);
+  const { notices: safeBmNotices, failed: safeBmNoticesFailed } = useSafeBmNoticeBadges(vaults.map(v => v.id), false, noticeRevision);
 
   const fetchVaults = async () => {
     setLoading(true);
@@ -1015,7 +1020,7 @@ export default function AdminSafeBM() {
                                 )}
                               </div>
                             </TableCell>
-                            <TableCell className="text-sm text-muted-foreground"><div className="space-y-1.5"><p>{v.client_name || "—"}</p><Button variant="outline" size="sm" className="h-7 gap-1.5 text-[11px] text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/10 hover:text-emerald-300" onClick={() => setNoticeVault(v)}><MessageCircle className="size-3.5" /> Avisar cliente</Button></div></TableCell>
+                            <TableCell className="text-sm text-muted-foreground"><div className="space-y-1.5"><p>{v.client_name || "—"}</p><SafeBmNoticeBadge notice={safeBmNotices[v.id]} />{safeBmNoticesFailed && <span className="block text-xs text-muted-foreground">Histórico de avisos indisponível</span>}<Button variant="outline" size="sm" className="h-7 gap-1.5 text-[11px] text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/10 hover:text-emerald-300" onClick={() => setNoticeVault(v)}><MessageCircle className="size-3.5" /> Avisar cliente</Button></div></TableCell>
                             <TableCell>
                               {v.bm_tracking ? (
                                 <div className="space-y-0.5">
@@ -1371,7 +1376,7 @@ export default function AdminSafeBM() {
         </div>
       )}
 
-      {noticeVault && <SafeBmNoticeDialog key={noticeVault.id} vault={noticeVault} onClose={() => setNoticeVault(null)} />}
+      {noticeVault && <SafeBmNoticeDialog key={noticeVault.id} vault={noticeVault} onSent={() => setNoticeRevision(r => r + 1)} onClose={() => setNoticeVault(null)} />}
 
       {/* ───── ADD / EDIT MODAL ───── */}
 
