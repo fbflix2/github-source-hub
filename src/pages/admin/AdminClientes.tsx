@@ -1,3 +1,4 @@
+import { SafeBmNoticeBadge, useSafeBmNoticeBadges } from "@/components/admin/SafeBmNoticeBadge";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
@@ -328,6 +329,8 @@ export default function AdminClientes() {
   const paginated = filteredClients.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE);
 
 
+  const { notices: safeBmNotices, failed: safeBmNoticesFailed } = useSafeBmNoticeBadges(paginated.map(client => client.user_id), true);
+
   useEffect(() => {
     setCurrentPage(1);
   }, [searchTerm, activeFilter]);
@@ -343,6 +346,7 @@ export default function AdminClientes() {
             </h1>
             <p className="text-white/60 text-sm md:text-lg">
               Gerencie usuários, saldos e assinaturas de forma centralizada.
+              {safeBmNoticesFailed && <span className="block text-xs">Histórico de avisos do Safe BM indisponível.</span>}
             </p>
           </div>
           <div className="flex gap-2 w-full md:w-auto flex-wrap">
@@ -515,7 +519,7 @@ export default function AdminClientes() {
                         <span title="Perfil completo"><BadgeCheck className="w-5 h-5 text-[#0bda0b] flex-shrink-0" /></span>
                       )}
                     </div>
-                    {getStatusBadge(client)}
+                    {getStatusBadge(client)}<SafeBmNoticeBadge notice={safeBmNotices[client.user_id]} />
                   </div>
                 </div>
                 <button
@@ -620,7 +624,7 @@ export default function AdminClientes() {
                       </div>
                     </td>
                     <td className="px-4 py-3 hidden lg:table-cell">
-                      {getStatusBadge(client)}
+                      {getStatusBadge(client)}<SafeBmNoticeBadge notice={safeBmNotices[client.user_id]} />
                     </td>
                     {canViewFinance && (<td className="px-4 py-3 text-right">
                       <span className={`text-sm font-bold ${client.balance > 0 ? "text-primary" : "text-white/50"}`}>
