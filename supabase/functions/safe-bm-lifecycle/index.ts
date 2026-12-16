@@ -42,11 +42,10 @@
      if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: corsHeaders });
      const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
      const internal = !!SUPABASE_SERVICE_ROLE_KEY && req.headers.get("authorization") === `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`;
-     if (!internal) {
-       const token = req.headers.get("x-safebm-cron");
-       const checked = token && token.length >= 64 ? await admin.rpc("safebm_validate_cron",{p_token:token}) : null;
-       if (!checked || checked.error || checked.data !== true) return new Response(JSON.stringify({error:"Unauthorized"}),{status:401,headers:{...corsHeaders,"Content-Type":"application/json"}});
-     }
+     const token = req.headers.get("x-safebm-cron");
+     const checked = token && token.length >= 64 ? await admin.rpc("safebm_validate_cron",{p_token:token}) : null;
+     const isCron = !!checked && !checked.error && checked.data === true;
+     if (!internal && !isCron) return new Response(JSON.stringify({error:"Unauthorized"}),{status:401,headers:{...corsHeaders,"Content-Type":"application/json"}});
 
      let body: any = {};
      try { body = await req.json(); } catch {}
@@ -108,6 +107,27 @@
         if (!dryRun) {
           // Do not charge a saved card or suspend service during the wallet-only rollout.
           results.push({id:vault.id,status:"insufficient_wallet_review"});
+          const phone = profile.phone ? normalizePhone(profile.phone) : "";
+          // Only the authenticated scheduler sends; admin-initiated runs do not.
+          if (isCron && /^\d{10,15}$/.test(phone)) {
+            try {
+              const {data:claimed,error:claimError}=await admin.rpc("safebm_claim_expiry_notice",{p_vault:vault.id,p_due:vault.next_billing_at});
+              if (claimError) {
+                results.push({id:vault.id,status:"expiry_notice_claim_failed"});
+              } else if (claimed === true) {
+                const nome = String(profile.full_name || "").trim().split(/\s+/)[0].slice(0,60);
+                const greeting = nome ? "Olá, "+nome+"! Tudo bem?" : "Olá! Tudo bem?";
+                const bm = String(vault.bm_name || "").replace(/\s+/g," ").trim().slice(0,120);
+                const message = greeting+" Aqui é a equipe Safe BM da FBFLIX. A proteção da sua BM"+(bm?" ("+bm+")":"")+" venceu e ainda não foi renovada. Quer ajuda pra renovar?";
+                const {data:sent,error:sendError}=await admin.functions.invoke("wapi-send",{
+                  body:{action:"send-text",phone,message,user_id:userId,event_key:"safebm_expired_auto",metadata:{vault_id:vault.id,due_at:vault.next_billing_at}}
+                });
+                results.push({id:vault.id,status:!sendError&&sent?.success===true?"expiry_notice_sent":sent?.skipped?"expiry_notice_skipped":"expiry_notice_unconfirmed"});
+              }
+            } catch {
+              results.push({id:vault.id,status:"expiry_notice_unconfirmed"});
+            }
+          }
           continue;
         }
         // Simulation only: no provider calls or customer notifications.
