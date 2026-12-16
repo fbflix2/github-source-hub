@@ -84,7 +84,7 @@ function CountdownBadge({ expiresAt, status }: { expiresAt: string; status: stri
 }
 
 const statusConfig: Record<string, { label: string; color: string; bg: string; border: string }> = {
-  em_estoque: { label: "Na Loja", color: "text-purple-400", bg: "bg-purple-500/15", border: "border-purple-500/30" },
+  em_estoque: { label: "Estoque não confirmado", color: "text-muted-foreground", bg: "bg-muted", border: "border-border" },
   active: { label: "Vendido", color: "text-green-400", bg: "bg-green-500/15", border: "border-green-500/30" },
   pending_setup: { label: "Aguardando Config", color: "text-blue-400", bg: "bg-blue-500/15", border: "border-blue-500/30" },
   notified: { label: "Notificado", color: "text-yellow-400", bg: "bg-yellow-500/15", border: "border-yellow-500/30" },
@@ -365,7 +365,6 @@ export default function AdminGestaoBMs() {
     const now = Date.now();
     return {
       total: items.length,
-      emEstoque: items.filter(i => i.status === "em_estoque").length,
       vendidos: items.filter(i => i.status === "active" || i.status === "notified" || i.status === "pending_setup").length,
       expiringToday: items.filter(i => {
         const diff = new Date(i.expires_at).getTime() - now;
@@ -1040,9 +1039,8 @@ export default function AdminGestaoBMs() {
       </div>
 
       {/* Stats - compact */}
-      <div className="grid grid-cols-3 md:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
-          { label: "Na Loja", count: stats.emEstoque, color: "purple", onClick: () => setStatusFilter(statusFilter === "em_estoque" ? "all" : "em_estoque") },
           { label: "Vendidos", count: stats.vendidos, color: "green", onClick: () => setStatusFilter(statusFilter === "vendidos" ? "all" : "vendidos") },
           { label: "Expirando", count: stats.expiringToday, color: "yellow", onClick: undefined },
           { label: "Expirados", count: stats.expired, color: "red", onClick: () => setStatusFilter(statusFilter === "expired" ? "all" : "expired") },
@@ -1052,7 +1050,6 @@ export default function AdminGestaoBMs() {
             key={s.label}
             onClick={s.onClick}
             className={`p-3 rounded-lg border transition-all text-left ${
-              s.color === "purple" ? "border-purple-500/20 bg-purple-500/5 hover:bg-purple-500/10" :
               s.color === "green" ? "border-green-500/20 bg-green-500/5 hover:bg-green-500/10" :
               s.color === "yellow" ? "border-yellow-500/20 bg-yellow-500/5 hover:bg-yellow-500/10" :
               s.color === "red" ? "border-red-500/20 bg-red-500/5 hover:bg-red-500/10" :
@@ -1085,7 +1082,6 @@ export default function AdminGestaoBMs() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">Todos os Status</SelectItem>
-                <SelectItem value="em_estoque">Na Loja</SelectItem>
                 <SelectItem value="vendidos">Vendidos (todos)</SelectItem>
                 <SelectItem value="active">Vendidos (s/ notificar)</SelectItem>
                 <SelectItem value="notified">Notificados</SelectItem>
