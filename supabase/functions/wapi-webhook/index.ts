@@ -71,6 +71,8 @@ Deno.serve(async (req) => {
           p_secret: secret,
         });
         if (result.error) { console.error("Support away claim failed:", result.error.code); return null; }
+        if (result.data === "unassigned_lunch") return "Oi! Recebemos sua mensagem. Se você precisa do Suporte, a equipe está no almoço e volta às 13h. O Comercial segue atendendo normalmente.";
+        if (result.data === "unassigned_closed") return "Oi! Recebemos sua mensagem. Se você precisa do Suporte, a equipe responde no próximo horário de atendimento. O Comercial segue atendendo normalmente.";
         if (result.data === "lunch") return "Olá! Aqui é o Suporte da FBFLIX. Estamos no horário de almoço e voltamos às 13h. Pode deixar sua mensagem por aqui que a gente responde assim que voltar.";
         if (result.data === "closed") return "Olá! Aqui é o Suporte da FBFLIX. Estamos fora do horário de suporte. Pode deixar sua mensagem por aqui que a gente responde no próximo horário de atendimento.";
         return null;
