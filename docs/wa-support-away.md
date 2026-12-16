@@ -9,8 +9,8 @@
 ## Homologação e ativação (não executadas neste PR)
 1. Aplicar a migração SQL no ambiente de homologação; confirmações de horário em testes/wa-support-away-window.sql.
 2. Publicar a Edge Function `wapi-webhook` em homologação. Usar a instância W-API existente e o webhook autenticado, sem trocar o número comercial nem expor o segredo no chat.
-3. Configurar no servidor `WA_SUPPORT_AWAY_DEPARTMENT_ID` com o UUID do departamento ativo Suporte. Só após confirmação da rota, ativar `WA_SUPPORT_AWAY_ENABLED=true` em homologação. A ausência desta chave mantém tudo desligado.
+3. A migração cria `wa_support_away_config` desabilitada. A operação define `department_id` com o UUID do Suporte ativo e só então habilita o registro único. A configuração não pode ser lida ou alterada por clientes. A variável `WA_SUPPORT_AWAY_ENABLED=false` é um bloqueio adicional opcional no servidor.
 4. Testar com contato interno: 12h/13h, 18h/9h, sábado e domingo, Comercial, sem setor, duplicatas e repetição de webhooks. Confirmar a mensagem no WhatsApp e no CRM, sem envio duplo.
-5. Em produção: requer merge revisado, migração, deploy da Edge Function e habilitação explícita. Publicar o front-end na Lovable, sozinho, não configura o envio. Desligar a chave e redeploy se preciso para rollback operacional. Não ligar nem testar com clientes reais antes da validação autorizada.
+5. Em produção: requer merge revisado, migração, deploy da Edge Function e habilitação explícita. Publicar o front-end na Lovable, sozinho, não configura o envio. Para rollback imediato, definir `enabled=false` no registro único de `wa_support_away_config`. Não ligar nem testar com clientes reais antes da validação autorizada.
 
 Limites: sem regras de feriados; apenas departamento já atribuído; não reenvia automaticamente em caso de resposta incerta da W-API.
