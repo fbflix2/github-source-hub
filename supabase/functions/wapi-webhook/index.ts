@@ -45,7 +45,7 @@ Deno.serve(async (req) => {
 
   // A notice is only claimed for a fresh, authenticated W-API received event.
   // The database excludes reseller clients and atomically claims one attempt per activation.
-  async function claimNewContactNotice(body: any, eventLower: string, phone: string, messageId: unknown, rawChat: string, messageType: string, fromMe: unknown): Promise<string | null> {
+  async function claimNewContactNotice(body: any, eventLower: string, phone: string, messageId: unknown, rawChat: string, messageType: string, fromMe: unknown, supportAway = false): Promise<string | null> {
     try {
       const secret = new URL(req.url).searchParams.get("wa_notice_key") || "";
       if (!WAPI_TOKEN || !WAPI_INSTANCE_ID || !/^[a-f0-9]{64}$/.test(secret)) return null;
@@ -65,6 +65,18 @@ Deno.serve(async (req) => {
       if (!Number.isFinite(moment) || moment <= 0) return null;
       const eventAt = new Date(moment < 1e12 ? moment * 1000 : moment);
       if (!Number.isFinite(eventAt.getTime())) return null;
+      if (supportAway) {
+        const department = Deno.env.get("WA_SUPPORT_AWAY_DEPARTMENT_ID") || "";
+        if (Deno.env.get("WA_SUPPORT_AWAY_ENABLED") !== "true" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(department)) return null;
+        const result = await admin.rpc("wa_claim_support_away", {
+          p_phone: phone, p_message_id: messageId, p_event_at: eventAt.toISOString(),
+          p_secret: secret, p_department: department,
+        });
+        if (result.error) { console.error("Support away claim failed:", result.error.code); return null; }
+        if (result.data === "lunch") return "Olá! Aqui é o Suporte da FBFLIX. Estamos no horário de almoço e voltamos às 13h. Pode deixar sua mensagem por aqui que a gente responde assim que voltar.";
+        if (result.data === "closed") return "Olá! Aqui é o Suporte da FBFLIX. Estamos fora do horário de suporte. Pode deixar sua mensagem por aqui que a gente responde no próximo horário de atendimento.";
+        return null;
+      }
       const { data, error } = await admin.rpc("wa_claim_new_contact_notice", {
         p_phone: phone, p_message_id: messageId, p_event_at: eventAt.toISOString(), p_secret: secret,
       });
@@ -73,7 +85,7 @@ Deno.serve(async (req) => {
     } catch { return null; }
   }
 
-  async function sendClaimedNotice(phone: string, messageId: string, message: string) {
+  async function sendClaimedNotice(phone: string, messageId: string, message: string, supportAway = false) {
     let status = "unknown";
     let providerId: string | null = null;
     let failure: string | null = null;
@@ -96,7 +108,7 @@ Deno.serve(async (req) => {
         failure = "W-API HTTP " + response.status + (status === "unknown" ? " / resposta não confirmada" : "");
       }
     } catch { failure = "Envio não confirmado; sem repetição automática."; }
-    const { error } = await admin.from("wa_new_contact_notice_attempts").update({
+    const { error } = await admin.from(supportAway ? "wa_support_away_attempts" : "wa_new_contact_notice_attempts").update({
       status, provider_message_id: providerId, error: failure, completed_at: new Date().toISOString(),
     }).eq("phone", phone).eq("source_message_id", messageId).eq("status", "pending");
     if (error) console.error("Notice result save failed:", error.code);
@@ -395,6 +407,16 @@ Deno.serve(async (req) => {
           }
           const saved = await admin.from("whatsapp_messages").insert(row);
           if (saved.error && saved.error.code !== "23505") console.error("CRM insert error:", saved.error.code);
+          // Keep the existing first-contact notice unchanged; never reply twice to one inbound event.
+          if (!notice && !saved.error && isIn && !isOut && Deno.env.get("WA_SUPPORT_AWAY_ENABLED") === "true") {
+            const away = await claimNewContactNotice(body, eventLower, phone, messageId, rawChatStr, msgType, fromMe, true);
+            if (away) {
+              const job = sendClaimedNotice(phone, messageId, away, true).catch(() => console.error("Support away send task failed"));
+              const runtime = (globalThis as any).EdgeRuntime;
+              if (typeof runtime?.waitUntil === "function") runtime.waitUntil(job);
+              else await job;
+            }
+          }
         } catch (e) {
           console.error("CRM insert error:", e);
         }
