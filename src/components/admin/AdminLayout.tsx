@@ -6,6 +6,7 @@ import { AdminHeader } from "./AdminHeader";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { WapiDisconnectedAlert } from "./WapiDisconnectedAlert";
 import { PageRequestNotification } from "./PageRequestNotification";
+import { SafeBMReplyPopup } from "./SafeBMReplyPopup";
 import { PendingSafeBMPopup } from "./PendingSafeBMPopup";
 import { AdminSupportDock } from "./AdminSupportDock";
 import { Play } from "lucide-react";
@@ -96,6 +97,7 @@ export function AdminLayout() {
         <WapiDisconnectedAlert />
         <PageRequestNotification />
         <PendingSafeBMPopup />
+        <SafeBMReplyPopup />
         <AdminSupportDock />
       </div>
     );
@@ -124,6 +126,7 @@ export function AdminLayout() {
         <WapiDisconnectedAlert />
         <PageRequestNotification />
         <PendingSafeBMPopup />
+        <SafeBMReplyPopup />
         <AdminSupportDock />
       </main>
     </div>

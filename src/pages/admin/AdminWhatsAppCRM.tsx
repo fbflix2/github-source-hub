@@ -16,6 +16,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { formatDistanceToNow } from "date-fns";
 import { ptBR } from "date-fns/locale";
@@ -67,6 +68,8 @@ const FBFLIX_SIGNATURE_ADMIN_ID = "51d84540-066d-4f6d-b06b-a4c6156474c3";
 
 export default function AdminWhatsAppCRM() {
   const qc = useQueryClient();
+  const location = useLocation();
+  const navigate = useNavigate();
   const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState("");
@@ -209,6 +212,19 @@ export default function AdminWhatsAppCRM() {
   }, [conversations, qc]);
 
   const activeConversation = conversations.find(c => c.phone === selectedPhone && !c.locked);
+  useEffect(() => {
+    const phone = location.state?.safeBMReplyPhone;
+    if (typeof phone !== "string" || loadingConvos || !operatorReady) return;
+    const conversation = conversations.find(c => c.phone === phone && !c.locked);
+    if (conversation && (isAdmin || ((!conversation.assigned_to || conversation.assigned_to === me) && (!conversation.department_id || conversation.department_id === myDeptId)))) {
+      setDraft("");
+      setSelectedPhone(phone);
+    } else {
+      toast.info("Esta conversa não está disponível para você.");
+    }
+    navigate(location.pathname + location.search, { replace: true, state: null });
+  }, [location.pathname, location.search, location.state, loadingConvos, operatorReady, conversations, isAdmin, me, myDeptId, navigate]);
+
   const mayOpenThread = !!(operatorReady && activeConversation && (isAdmin || ((!activeConversation.assigned_to || activeConversation.assigned_to === me) && (!activeConversation.department_id || activeConversation.department_id === myDeptId))));
   const { data: messages = [], refetch: refetchMessages } = useQuery({
     queryKey: ["wa-messages", selectedPhone, me],

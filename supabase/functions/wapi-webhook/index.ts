@@ -294,6 +294,7 @@ Deno.serve(async (req) => {
       if (mapped?.phone) phone = mapped.phone;
     }
     const event = body.event || body.data?.event || body.type;
+    let verifiedSafeReplyId: string | null = null;
 
     // ========= CRM: persist message to whatsapp_messages =========
     // Ignore WhatsApp LID (linked-id) pseudo-numbers — these are not real contacts,
@@ -380,6 +381,19 @@ Deno.serve(async (req) => {
           if (publicUrl) mediaUrl = publicUrl;
         }
         try {
+          // Never trust an inbound payload's marker; derive it from the existing W-API secret.
+          const raw = { ...body };
+          delete raw._fbflix_verified_safe_reply;
+          if (eventLower === "webhookreceived" && fromMe === false && !isOut && msgType !== "reaction" &&
+              WAPI_INSTANCE_ID && String(body.instanceId || body.data?.instanceId || "") === WAPI_INSTANCE_ID) {
+            const secret = new URL(req.url).searchParams.get("wa_notice_key") || "";
+            if (/^[a-f0-9]{64}$/.test(secret)) {
+              try {
+                const verifier = await admin.rpc("safebm_verify_reply_webhook", { p_secret: secret });
+                if (!verifier.error && verifier.data === true) raw._fbflix_verified_safe_reply = true;
+              } catch { /* Preserve normal message handling. */ }
+            }
+          }
           const row = {
             phone,
             chat_id: chatId || null,
@@ -391,7 +405,7 @@ Deno.serve(async (req) => {
             media_url: mediaUrl,
             contact_name: contactName,
             status: isIn ? "received" : "sent",
-            raw: body,
+            raw,
           };
           const notice = isIn && !isOut ? await claimNewContactNotice(body, eventLower, phone, messageId, rawChatStr, msgType, fromMe) : null;
           // The CRM has a partial unique index on message ID. PostgREST upsert
@@ -404,6 +418,7 @@ Deno.serve(async (req) => {
             else await job;
           }
           const saved = await admin.from("whatsapp_messages").insert(row);
+          if (!saved.error && raw._fbflix_verified_safe_reply === true && typeof messageId === "string") verifiedSafeReplyId = messageId;
           if (saved.error && saved.error.code !== "23505") console.error("CRM insert error:", saved.error.code);
           // Keep the existing first-contact notice unchanged; never reply twice to one inbound event.
           if (!notice && !saved.error && isIn && !isOut && Deno.env.get("WA_SUPPORT_AWAY_ENABLED") !== "false") {
@@ -525,6 +540,7 @@ Deno.serve(async (req) => {
     if (fromMe === false || body.type === "ReceivedCallback" || body.event === "messages.upsert" || eventStr === "webhookreceived") {
       if (fromMe === false && !isGroup) {
         updates.replied_at = now;
+        updates.safebm_verified_inbound_id = verifiedSafeReplyId;
         if (replyMessage) updates.reply_message = replyMessage.slice(0, 1000);
         updates.status = "replied";
       }
