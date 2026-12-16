@@ -38,7 +38,7 @@ export function SafeBmNoticeBadge({ notice }: { notice?: Notice }) {
   if (!notice || !label[notice.notice_status]) return null;
   const kind = notice.notice_kind === "restricted" ? "Restrição da BM" : "Vencimento Safe BM";
   return <span className="inline-flex max-w-full flex-wrap items-center gap-x-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-400" title={kind + " · horário de Brasília"}>
-    <span>Safe BM: aviso {label[notice.notice_status]}</span>
+    <span>{notice.notice_kind === "restricted" ? "Safe BM: restrição" : "Safe BM: vencimento"} · aviso {label[notice.notice_status]}</span>
     {notice.notice_at && <time dateTime={notice.notice_at}>· {dateFormat.format(new Date(notice.notice_at))}</time>}
   </span>;
 }
