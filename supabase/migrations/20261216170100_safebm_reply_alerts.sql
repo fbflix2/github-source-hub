@@ -72,7 +72,7 @@ $$;
 REVOKE ALL ON FUNCTION private.safebm_is_assignee() FROM PUBLIC,anon,authenticated;
 
 CREATE FUNCTION public.safebm_reply_inbox(p_ack uuid DEFAULT NULL)
-RETURNS TABLE(alert_id uuid,conversation_phone text)
+RETURNS TABLE(alert_id uuid,conversation_phone text,contact_name text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 BEGIN
   IF private.safebm_is_assignee() IS DISTINCT FROM TRUE OR NOT EXISTS (
@@ -82,7 +82,7 @@ BEGIN
     UPDATE private.safebm_reply_alerts SET acknowledged_at=now()
       WHERE log_id=p_ack AND acknowledged_at IS NULL;
   END IF;
-  RETURN QUERY SELECT a.log_id, c.phone
+  RETURN QUERY SELECT a.log_id, c.phone, nullif(left(btrim(regexp_replace(c.contact_name, '[[:cntrl:]]', ' ', 'g')),80),'')
     FROM private.safebm_reply_alerts a LEFT JOIN public.whatsapp_conversations c
       ON c.phone=a.phone AND (c.assigned_to IS NULL OR c.assigned_to=auth.uid())
       AND (c.department_id IS NULL OR c.department_id=(SELECT p.department_id FROM public.profiles p WHERE p.user_id=auth.uid()))

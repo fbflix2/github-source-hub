@@ -4,7 +4,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
 
-type ReplyAlert = { alert_id: string; conversation_phone: string | null };
+type ReplyAlert = { alert_id: string; conversation_phone: string | null; contact_name: string | null };
 
 export function SafeBMReplyPopup() {
   const qc = useQueryClient();
@@ -47,7 +47,7 @@ export function SafeBMReplyPopup() {
   return (
     <aside role="status" className="fixed bottom-24 right-4 z-[80] w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-background p-4 text-foreground shadow-xl md:bottom-6">
       <p className="font-semibold">Resposta a um aviso do Safe BM</p>
-      <p className="mt-1 text-sm text-muted-foreground">{alert.conversation_phone ? "Um cliente respondeu no WhatsApp." : "A conversa está em outro atendimento ou ainda não está disponível."}</p>
+      <p className="mt-1 text-sm text-muted-foreground">{alert.conversation_phone ? (alert.contact_name ? alert.contact_name + " respondeu no WhatsApp." : "Um cliente respondeu no WhatsApp.") : "A conversa está em outro atendimento ou ainda não está disponível."}</p>
       {failed && <p className="mt-1 text-sm text-destructive">Não foi possível marcar como visto. Tente novamente.</p>}
       <div className="mt-3 flex flex-wrap gap-2">
         {alert.conversation_phone && <Button size="sm" onClick={() => navigate("/admin/whatsapp-crm", { state: { safeBMReplyPhone: alert.conversation_phone } })}>Abrir conversa</Button>}
