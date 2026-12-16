@@ -13,7 +13,7 @@ CREATE FUNCTION private.safebm_capture_reply() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE inbound record;
 BEGIN
-  IF NEW.event_key NOT IN ('safebm_manual_expired','safebm_manual_restricted','safebm_expired_auto','safebm_d0')
+  IF NEW.event_key IS NULL OR OLD.status IS NULL OR OLD.status NOT IN ('sent','delivered','read','replied') OR NEW.phone IS NULL OR NEW.event_key NOT IN ('safebm_manual_expired','safebm_manual_restricted','safebm_expired_auto','safebm_d0')
     OR NEW.replied_at IS NULL OR NEW.replied_at <= NEW.created_at
     OR NEW.replied_at - NEW.created_at > interval '7 days'
     OR NEW.phone !~ '^[0-9]{8,15}$' OR NEW.wapi_message_id IS NULL
