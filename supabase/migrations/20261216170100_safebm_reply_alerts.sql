@@ -1,4 +1,5 @@
 CREATE SCHEMA IF NOT EXISTS private;
+ALTER TABLE public.whatsapp_logs ADD COLUMN safebm_verified_inbound_id text;
 CREATE TABLE private.safebm_reply_alerts (
   log_id uuid PRIMARY KEY,
   phone text NOT NULL,
@@ -13,7 +14,7 @@ CREATE FUNCTION private.safebm_capture_reply() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE inbound record;
 BEGIN
-  IF NEW.event_key IS NULL OR OLD.status IS NULL OR OLD.status NOT IN ('sent','delivered','read','replied') OR NEW.phone IS NULL OR NEW.event_key NOT IN ('safebm_manual_expired','safebm_manual_restricted','safebm_expired_auto','safebm_d0')
+  IF auth.role() IS DISTINCT FROM 'service_role' OR NEW.event_key IS NULL OR OLD.status IS NULL OR OLD.status NOT IN ('sent','delivered','read','replied') OR NEW.safebm_verified_inbound_id IS NULL OR NEW.phone IS NULL OR NEW.event_key NOT IN ('safebm_manual_expired','safebm_manual_restricted','safebm_expired_auto','safebm_d0')
     OR NEW.replied_at IS NULL OR NEW.replied_at <= NEW.created_at
     OR NEW.replied_at - NEW.created_at > interval '7 days'
     OR NEW.phone !~ '^[0-9]{8,15}$' OR NEW.wapi_message_id IS NULL
@@ -29,6 +30,8 @@ BEGIN
     INTO inbound FROM public.whatsapp_messages m
    WHERE m.phone=NEW.phone AND m.direction='in' AND m.from_me IS FALSE
      AND m.message_type IS DISTINCT FROM 'reaction'
+     AND m.raw->>'_fbflix_verified_safe_reply'='true'
+     AND m.wapi_message_id=NEW.safebm_verified_inbound_id
      AND m.created_at BETWEEN greatest(NEW.created_at, NEW.replied_at-interval '15 seconds') AND NEW.replied_at
    ORDER BY m.created_at DESC,m.id DESC LIMIT 1;
   IF NOT FOUND THEN RETURN NEW; END IF;
@@ -45,7 +48,7 @@ BEGIN
 EXCEPTION WHEN OTHERS THEN
   RAISE WARNING 'Safe BM reply alert skipped (%)', SQLSTATE;
   RETURN NEW;
-END $;
+END $$;
 REVOKE ALL ON FUNCTION private.safebm_capture_reply() FROM PUBLIC,anon,authenticated;
 CREATE TRIGGER safe_bm_customer_reply_alert AFTER UPDATE OF replied_at ON public.whatsapp_logs
 FOR EACH ROW WHEN (OLD.replied_at IS DISTINCT FROM NEW.replied_at AND NEW.replied_at IS NOT NULL)
@@ -77,3 +80,12 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.safebm_reply_inbox(uuid) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.safebm_reply_inbox(uuid) TO authenticated;
+
+CREATE FUNCTION public.safebm_verify_reply_webhook(p_secret text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $$
+SELECT p_secret ~ '^[a-f0-9]{64}$' AND EXISTS(
+  SELECT 1 FROM public.wa_new_contact_notice_settings WHERE id=1 AND webhook_secret=p_secret
+);
+$$;
+REVOKE ALL ON FUNCTION public.safebm_verify_reply_webhook(text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.safebm_verify_reply_webhook(text) TO service_role;
