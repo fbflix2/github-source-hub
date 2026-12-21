@@ -1,3 +1,4 @@
+import { standaloneWalletRevenue } from "@/lib/standalone-wallet-revenue";
 import { useState, useEffect, useMemo } from "react";
 import { Users, Receipt, Wallet, TrendingUp, Database, CheckCircle, Clock, AlertTriangle, RefreshCw, User, Briefcase, Globe, MoreVertical, Loader2, X, ExternalLink, Eye, EyeOff, Shield, Server, CalendarDays } from "lucide-react";
 import { AreaChart, Area, XAxis, YAxis, ResponsiveContainer, Tooltip, CartesianGrid } from "recharts";
@@ -187,9 +188,9 @@ export default function AdminDashboard() {
         const PAGE_SIZE = 1000;
         while (true) {
           const { data } = await supabase.from("wallet_transactions")
-            .select("id, amount, created_at, reference_id, title")
+            .select("id, type, amount, created_at, reference_id, title")
             .in("type", ["purchase", "debit"])
-            .gt("amount", 0)
+            .neq("amount", 0)
             .order("created_at", { ascending: false })
             .range(from, from + PAGE_SIZE - 1);
           if (!data || data.length === 0) break;
@@ -257,19 +258,8 @@ export default function AdminDashboard() {
       }));
 
       const activeOrderIds = new Set(completedOrds.map(o => o.id));
-      // Also index by order code (ORD-XXXX) because wallet debits reference the order in the title
-      const activeOrderCodes = new Set(
-        completedOrds.map((o: any) => String(o.code || "").toUpperCase()).filter(Boolean)
-      );
-
-      // Wallet debits (proxy renewals + Scale Pro renewals via wallet debit)
-      // Exclude those linked to completed orders (by id OR by order code in the title)
       const walletPurchases = fetchedWalletPurchases
-        .filter((wt: any) => !wt.reference_id || !activeOrderIds.has(wt.reference_id))
-        .filter((wt: any) => {
-          const match = String(wt.title || "").toUpperCase().match(/ORD-[A-Z0-9]+/);
-          return !match || !activeOrderCodes.has(match[0]);
-        })
+        .filter(standaloneWalletRevenue(ords))
         .map((wt: any) => {
           const title = String(wt.title || "").toLowerCase();
           const isScalePro =
