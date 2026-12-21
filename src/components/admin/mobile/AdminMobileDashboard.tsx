@@ -1,3 +1,4 @@
+import { standaloneWalletRevenue } from "@/lib/standalone-wallet-revenue";
 import { useState, useEffect, useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Loader2, Eye, EyeOff } from "lucide-react";
@@ -145,9 +146,9 @@ export function AdminMobileDashboard() {
         const PAGE_SIZE = 1000;
         while (true) {
           const { data } = await supabase.from("wallet_transactions")
-            .select("id, amount, created_at, reference_id")
+            .select("id, type, amount, created_at, reference_id, title")
             .in("type", ["purchase", "debit"])
-            .lt("amount", 0)
+            .neq("amount", 0)
             .order("created_at", { ascending: false })
             .range(from, from + PAGE_SIZE - 1);
           if (!data || data.length === 0) break;
@@ -206,9 +207,8 @@ export function AdminMobileDashboard() {
       const completedOrds = ords.filter(o => completedStatuses.includes(o.status));
       const completedOrderIds = new Set(completedOrds.map(o => o.id));
 
-      // Wallet purchases (proxy renewals via wallet debit) - exclude those linked to completed orders
       const walletPurchases = fetchedWalletPurchases
-        .filter((wt: any) => !wt.reference_id || !completedOrderIds.has(wt.reference_id))
+        .filter(standaloneWalletRevenue(ords))
         .map((wt: any) => ({
           total: Math.abs(Number(wt.amount)) || 0,
           created_at: wt.created_at as string,
