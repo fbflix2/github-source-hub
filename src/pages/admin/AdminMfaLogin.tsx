@@ -19,7 +19,12 @@ export default function AdminMfaLogin() {
         const { data: admin, error: roleError } = await supabase.rpc("has_role", { _user_id: data.user.id, _role: "admin" });
         if (cancelled) return;
         if (roleError) throw roleError;
-        if (!admin) { navigate("/admin/login", { replace: true }); return; }
+        if (!admin) {
+          const { data: moderator, error: moderatorError } = await supabase.rpc("has_role", { _user_id: data.user.id, _role: "moderator" });
+          if (cancelled) return;
+          if (moderatorError) throw moderatorError;
+          if (!moderator) { navigate("/admin/login", { replace: true }); return; }
+        }
         const { data: assurance, error: assuranceError } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
         if (cancelled) return;
         if (assuranceError) throw assuranceError;

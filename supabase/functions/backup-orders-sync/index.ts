@@ -1,3 +1,4 @@
+import { guardStaffMfa } from "../_shared/staff-mfa.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
 const corsHeaders = {
@@ -109,6 +110,8 @@ async function isAdmin(req: Request): Promise<boolean> {
 }
 
 Deno.serve(async (req) => {
+  const mfaDenial = await guardStaffMfa(req);
+  if (mfaDenial) return mfaDenial;
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
   try {

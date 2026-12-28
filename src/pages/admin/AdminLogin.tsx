@@ -142,12 +142,8 @@ export default function AdminLogin() {
         return;
       }
 
-      if (adminResult.data === true) {
-        window.location.replace("/admin/mfa");
-        return;
-      }
-      toast.success("Login realizado com sucesso!");
-      window.location.replace("/admin");
+      window.location.replace("/admin/mfa");
+      return;
     } catch (error: unknown) {
       console.error("[AdminLogin] erro inesperado:", error);
       toast.error(error instanceof Error ? error.message : "Erro ao fazer login. Tente novamente.");

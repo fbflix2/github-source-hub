@@ -1,8 +1,11 @@
+import { guardStaffMfa } from "../_shared/staff-mfa.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 const headers={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization,apikey,content-type,x-client-info","Content-Type":"application/json"};
 const reply=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers});
 const paid=new Set(["completed","paid","approved","succeeded"]);
 Deno.serve(async req=>{
+  const mfaDenial = await guardStaffMfa(req);
+  if (mfaDenial) return mfaDenial;
  if(req.method==="OPTIONS")return new Response(null,{headers});
  if(req.method!=="POST")return reply({error:"Method not allowed"},405);
  try {

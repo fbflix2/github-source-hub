@@ -1,0 +1,26 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import ts from "typescript";
+const read=p=>fs.readFileSync(new URL("../"+p,import.meta.url),"utf8");
+const source=read("supabase/functions/_shared/staff-mfa.ts").replace(/^import .*;$/m,"");
+const script=ts.transpile(source,{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022});
+const token=aal=>"head."+Buffer.from(JSON.stringify({aal})).toString("base64url")+".sig";
+const make=(opts={})=>{
+ const calls=[];
+ const exports={};
+ const client={auth:{getUser:async()=>{calls.push("auth");return opts.invalid?{data:{user:null},error:{}}:{data:{user:{id:"synthetic"}}}}},rpc:async()=>{calls.push("rpc");return opts.rpcError?{error:{}}:{data:opts.staff===true}}};
+ const Deno={env:{get:k=>({"SUPABASE_URL":"https://synthetic.example","SUPABASE_SERVICE_ROLE_KEY":"service","SUPABASE_ANON_KEY":"anon"})[k]}};
+ new Function("exports","Deno","createClient",script)(exports,Deno,()=>client);
+ return {guard:exports.guardStaffMfa,calls};
+};
+const request=(t,method="POST")=>new Request("https://synthetic.example",{method,headers:t?{Authorization:"Bearer "+t}:{}});
+test("verified AAL1 staff blocked",async()=>{const {guard,calls}=make({staff:true});assert.equal((await guard(request(token("aal1")))).status,403);assert.deepEqual(calls,["auth","rpc"]);});
+test("verified AAL2 staff continues through endpoint checks",async()=>{const {guard,calls}=make({staff:true});assert.equal(await guard(request(token("aal2"))),null);assert.deepEqual(calls,["auth"]);});
+test("customer without MFA unchanged",async()=>{const {guard}=make();assert.equal(await guard(request(token("aal1"))),null);});
+test("role-lookup errors fail closed",async()=>{const {guard}=make({rpcError:true});assert.equal((await guard(request(token("aal1")))).status,503);});
+test("internal service credential is not treated as staff user",async()=>{const {guard,calls}=make({staff:true});assert.equal(await guard(request("service")),null);assert.deepEqual(calls,[]);});
+test("anonymous and preflight unchanged",async()=>{const {guard,calls}=make();assert.equal(await guard(request("anon")),null);assert.equal(await guard(request(undefined)),null);assert.equal(await guard(request(token("aal1"),"OPTIONS")),null);assert.deepEqual(calls,[]);});
+test("unvalidated JWT is blocked before original endpoint checks",async()=>{const {guard,calls}=make({invalid:true});assert.equal((await guard(request(token("aal2")))).status,401);assert.deepEqual(calls,["auth"]);});
+test("non-JWT internal credential retains the original endpoint check",async()=>{const {guard,calls}=make({staff:true});assert.equal(await guard(request("internal-secret")),null);assert.deepEqual(calls,[]);});
+test("both staff roles guided to same login challenge",()=>{const hook=read("src/hooks/useAdminAuth.ts");const login=read("src/pages/admin/AdminLogin.tsx");const page=read("src/pages/admin/AdminMfaLogin.tsx");assert.ok(hook.includes('currentLevel !== "aal2"'));assert.ok(!hook.includes('if (role === "admin")'));assert.ok(!login.includes('if (adminResult.data === true)'));assert.ok(page.includes('_role: "moderator"'));});

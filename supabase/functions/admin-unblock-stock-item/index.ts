@@ -1,3 +1,4 @@
+import { guardStaffMfa } from "../_shared/staff-mfa.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const headers = {
@@ -11,6 +12,8 @@ const respond = (error: string, status: number) => {
 };
 
 Deno.serve(async (req) => {
+  const mfaDenial = await guardStaffMfa(req);
+  if (mfaDenial) return mfaDenial;
   if (req.method === "OPTIONS") return new Response(null, { headers });
   if (req.method !== "POST") return respond("Método não permitido", 405);
   try {
