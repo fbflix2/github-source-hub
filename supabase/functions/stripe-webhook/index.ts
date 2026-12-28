@@ -108,12 +108,17 @@ Deno.serve(async (req) => {
           .eq('id', orderId)
           .maybeSingle()
 
-        if (order && !['completed', 'refunded', 'cancelled'].includes(String(order.status))) {
-          const { data: items } = await admin
+        if (order && !['refunded', 'cancelled'].includes(String(order.status))) {
+          // Commit verified order status before attempting delivery; replay may repair missing items.
+          const {error:orderError}=await admin.from('orders').update({status:'completed'}).eq('id',orderId).in('status',['pending','processing','abandoned','payment_failed','pending_fulfillment','completed'])
+          if(orderError)return new Response('order reconciliation required',{status:409,headers:corsHeaders})
+          const { data: items, error: itemsError } = await admin
             .from('order_items')
             .select('id, product_id, delivery_data')
             .eq('order_id', orderId)
 
+          if(itemsError)return new Response('delivery review required',{status:503,headers:corsHeaders})
+          let deliveryPending=false
           for (const item of items || []) {
             if (!item.product_id) continue
             const dd = item.delivery_data && typeof item.delivery_data === 'object'
@@ -128,14 +133,16 @@ Deno.serve(async (req) => {
               .maybeSingle()
             if (prod?.icon_type === 'proxy') continue
 
-            await admin.rpc('fulfill_order_item', {
+            const {data:fulfilled,error:fulfillError}=await admin.rpc('fulfill_order_item', {
               p_order_item_id: item.id,
               p_product_id: item.product_id,
             })
+            if(fulfillError || fulfilled?.success===false)deliveryPending=true
           }
-
-          const {error:orderError}=await admin.from('orders').update({ status: 'completed' }).eq('id', orderId)
-          if(orderError)return new Response('order reconciliation required',{status:409,headers:corsHeaders})
+          if(deliveryPending){
+            await admin.from('orders').update({status:'pending_fulfillment'}).eq('id',orderId).eq('status','completed')
+            return new Response('delivery review required',{status:503,headers:corsHeaders})
+          }
         }
       }
     }
