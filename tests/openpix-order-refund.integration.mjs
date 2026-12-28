@@ -17,6 +17,7 @@ CREATE TABLE public.wallet_transactions(user_id uuid,reference_id text,type text
 INSERT INTO profiles VALUES('00000000-0000-0000-0000-000000000001','Admin',null,null,'active'),('00000000-0000-0000-0000-000000000002','Cliente','19999999999',null,'active');
 `);
 await db.exec(readFileSync(new URL("../supabase/migrations/20261228193500_openpix_order_refund.sql",import.meta.url),"utf8"));
+await db.exec(readFileSync(new URL("../supabase/migrations/20261228195000_refund_progress_and_reconcile.sql",import.meta.url),"utf8"));
 const uid=n=>"00000000-0000-0000-0000-"+String(n).padStart(12,"0");
 async function fixture(n,{status="completed",amount=161.4,payamt=amount,owner="fbflix",wallet=0}={}){
  await db.query("INSERT INTO orders VALUES($1,$2,$3,$4,'pix',$5,null,now())",[uid(n),uid(2),"ORD-TEST-"+n,status,amount]);
@@ -24,11 +25,11 @@ async function fixture(n,{status="completed",amount=161.4,payamt=amount,owner="f
  if(wallet) await db.query("INSERT INTO wallet_transactions VALUES($1,$2,'credit',$3,$4)",[uid(2),uid(n),"Estorno do pedido ORD-TEST-"+n,wallet]);
 }
 const ctx=async(n,reserve=false,admin=1)=>(await db.query("SELECT public.openpix_order_refund_context($1,$2,$3) AS a",[uid(n),uid(admin),reserve])).rows[0].a;
-await fixture(11);let c=await ctx(11);assert.equal(c.status,"not_started");assert.equal(c.amount_cents,16140);assert.equal((await ctx(11,true)).status,"reserved");assert.equal((await ctx(11,true)).correlation_id,c.correlation_id);
+await fixture(11);let c=await ctx(11);assert.equal(c.status,"not_started");assert.equal(c.amount_cents,16140);const first=await ctx(11,true);assert.equal(first.status,"reserved");assert.equal(first.newly_reserved,true);const duplicate=await ctx(11,true);assert.equal(duplicate.correlation_id,c.correlation_id);assert.equal(duplicate.newly_reserved,false);
 assert.equal((await db.query("SELECT status FROM orders WHERE id=$1",[uid(11)])).rows[0].status,"refund_pending");
 await db.query("SELECT public.openpix_order_refund_result($1,$2,'processing',null)",[uid(11),c.correlation_id]);assert.equal((await ctx(11)).status,"processing");
-await db.query("SELECT public.openpix_order_refund_result($1,$2,'confirmed','E123456789012345678901')",[uid(11),c.correlation_id]);assert.equal((await ctx(11)).status,"confirmed");
-assert.equal((await db.query("SELECT status FROM payments WHERE order_id=$1",[uid(11)])).rows[0].status,"refunded");
+await db.query("SELECT public.openpix_order_refund_provider_check($1,true,'manual-provider-refund',200)",[uid(11)]);await db.query("SELECT public.openpix_order_refund_result($1,$2,'confirmed','E123456789012345678901')",[uid(11),c.correlation_id]);assert.equal((await ctx(11)).status,"confirmed");
+assert.equal((await db.query("SELECT status FROM payments WHERE order_id=$1",[uid(11)])).rows[0].status,"refunded");assert.equal((await db.query("SELECT metadata->>'openpix_refund_correlation_id' corr FROM payments WHERE order_id=$1",[uid(11)])).rows[0].corr,"manual-provider-refund");
 assert.equal((await db.query("SELECT public.openpix_refund_notice_claim($1,'receipt.pdf') a",[uid(11)])).rows[0].a,true);
 assert.equal((await db.query("SELECT public.openpix_refund_notice_claim($1,'receipt.pdf') a",[uid(11)])).rows[0].a,false);
 await fixture(12,{status:"refunded",wallet:161.4});await assert.rejects(ctx(12,true),/Reverta/);

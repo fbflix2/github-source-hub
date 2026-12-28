@@ -49,35 +49,52 @@ Deno.serve(async(req)=>{
   let refunds=await list();
   let own=refunds.find((r:any)=>r.correlationID===c.correlation_id);
   const other=refunds.filter((r:any)=>r.correlationID!==c.correlation_id&&!["FAILED","CANCELLED","ERROR"].includes(String(r.status)));
-  if(other.length)return reply({error:"Já existe outra devolução na OpenPix para esta cobrança. Não será repetida.",previous_refunds:other.length},409);
+  // A manually performed, full provider refund can reconcile a previously
+  // reserved order; never POST again when ANY previous refund exists.
+  const external=(c.status!=="not_started"&&!own&&other.length===1&&
+    Number(other[0].value)===Number(c.amount_cents)&&typeof other[0].correlationID==="string"&&
+    ["IN_PROCESSING","CONFIRMED"].includes(other[0].status))?other[0]:null;
+  if(external)own=external;
+  if(other.length&&!external)return reply({error:"Já existe outra devolução na OpenPix para esta cobrança. Não será repetida.",previous_refunds:other.length},409);
   if(own&&Number(own.value)!==Number(c.amount_cents))return reply({error:"Valor da devolução anterior diverge. Concilie antes de continuar."},409);
-  if(body.mode==="preview")return reply({success:true,code:c.code,amount_cents:c.amount_cents,status:own?.status||c.status,notice_status:c.notice_status});
+  const checked=async(seen:boolean,correlation?:string,http?:number)=>{
+    if(c.status!=="not_started")await db.rpc("openpix_order_refund_provider_check",{p_order:c.order_id,p_seen:seen,p_correlation:correlation||null,p_http:http||null});
+  };
+  await checked(!!own,own?.correlationID);
+  const snapshot=()=>({success:true,code:c.code,amount_cents:c.amount_cents,status:c.status,notice_status:c.notice_status,receipt_ready:!!c.receipt_path,provider_seen:!!own,checked_at:new Date().toISOString(),provider_http_status:c.provider_http_status||null});
+  if(body.mode==="preview")return reply(snapshot());
   if(body.mode==="execute"){
    if(body.expected_amount_cents!==c.amount_cents||body.confirm_code!==c.code)return reply({error:"Confirme o código e o valor do pedido."},409);
-   if(c.status==="not_started"&&own)return reply({error:"Devolução já registrada no provedor; precisa conciliação."},409);
+   // Every repeat request becomes a read-only consultation.
+   if(c.status!=="not_started")return reply(snapshot());
+   if(own||other.length)return reply({error:"Já existe uma devolução registrada na OpenPix; não repita."},409);
    c=await context(true);
-   // Same stable correlation ID on every retry. No double refund, even if request times out.
-   if(!own && c.status!=="confirmed"){
-    try{
-     const r=await bounded(path+"/refund",{method:"POST",headers:providerHeaders,body:JSON.stringify({correlationID:c.correlation_id,value:c.amount_cents,comment:"Estorno do pedido "+c.code})});
-     const x=await r.json().catch(()=>null);
-     if(r.ok&&x?.refund?.correlationID===c.correlation_id&&Number(x.refund.value)===Number(c.amount_cents))own=x.refund;
-     else {await db.rpc("openpix_order_refund_result",{p_order:c.order_id,p_correlation:c.correlation_id,p_status:"unknown"});return reply({success:true,status:"unknown",code:c.code,amount_cents:c.amount_cents,warning:"Não houve confirmação da OpenPix. Consulte antes de qualquer nova tentativa."});}
-    }catch{await db.rpc("openpix_order_refund_result",{p_order:c.order_id,p_correlation:c.correlation_id,p_status:"unknown"});return reply({success:true,status:"unknown",code:c.code,amount_cents:c.amount_cents});}
-   }
+   if(!c.newly_reserved)return reply(snapshot());
+   try{
+    const r=await bounded(path+"/refund",{method:"POST",headers:providerHeaders,body:JSON.stringify({correlationID:c.correlation_id,value:c.amount_cents,comment:"Estorno do pedido "+c.code})});
+    const x=await r.json().catch(()=>null);
+    if(r.ok&&x?.refund?.correlationID===c.correlation_id&&Number(x.refund.value)===Number(c.amount_cents)){
+      own=x.refund;await checked(true,own.correlationID,r.status);
+    }else{
+      await checked(false,undefined,r.status);
+      await db.rpc("openpix_order_refund_result",{p_order:c.order_id,p_correlation:c.correlation_id,p_status:"unknown"});
+      return reply({...snapshot(),status:"unknown",provider_http_status:r.status,warning:"A OpenPix não confirmou a solicitação. Apenas consulte; não repita."});
+    }
+   }catch{await db.rpc("openpix_order_refund_result",{p_order:c.order_id,p_correlation:c.correlation_id,p_status:"unknown"});return reply({...snapshot(),status:"unknown"});}
   }
-  if(c.status==="not_started")return reply({success:true,status:"not_started",code:c.code,amount_cents:c.amount_cents});
-  if(!own){return reply({success:true,status:c.status,code:c.code,amount_cents:c.amount_cents,notice_status:c.notice_status});}
+  if(c.status==="not_started")return reply(snapshot());
+  if(!own)return reply(snapshot());
   if(own.status==="IN_PROCESSING"){
    await new Promise(r=>setTimeout(r,1800));
-   try{const refreshed=await list();own=refreshed.find((r:any)=>r.correlationID===c.correlation_id)||own;}catch{}
+   try{const refreshed=await list();own=refreshed.find((r:any)=>r.correlationID===own.correlationID)||own;}catch{}
   }
+  await checked(true,own.correlationID);
   if(Number(own.value)!==Number(c.amount_cents))return reply({error:"Valor de devolução não conciliado."},409);
   const confirmed=own.status==="CONFIRMED"&&typeof own.endToEndId==="string"&&own.endToEndId.length>=15;
   const status=confirmed?"confirmed":own.status==="IN_PROCESSING"?"processing":["FAILED","CANCELLED","ERROR"].includes(own.status)?"failed":"unknown";
   const {error:resultError}=await db.rpc("openpix_order_refund_result",{p_order:c.order_id,p_correlation:c.correlation_id,p_status:status,p_end_to_end:confirmed?own.endToEndId:null});
   if(resultError)return reply({error:"Resposta da OpenPix recebida, mas conciliação local pendente. Não repita a devolução."},500);
-  if(!confirmed)return reply({success:true,status,code:c.code,amount_cents:c.amount_cents,notice_status:c.notice_status});
+  if(!confirmed)return reply({...snapshot(),status,provider_seen:true});
   // Send only the provider-issued receipt, never a generated substitute.
   let receiptReady=!!c.receipt_path, noticeStatus=c.notice_status, receiptPath=c.receipt_path;
   if(!receiptReady){
@@ -116,6 +133,6 @@ Deno.serve(async(req)=>{
     }
    }
   }
-  return reply({success:true,status:"confirmed",code:c.code,amount_cents:c.amount_cents,receipt_ready:receiptReady,receipt_url:cronKey?null:receiptUrl,notice_status:noticeStatus});
+  return reply({success:true,status:"confirmed",code:c.code,amount_cents:c.amount_cents,receipt_ready:receiptReady,receipt_url:cronKey?null:receiptUrl,notice_status:noticeStatus,provider_seen:true,checked_at:new Date().toISOString()});
  }catch(e){return reply({error:e instanceof Error?e.message:"Não foi possível concluir a operação"},409);}
 });
