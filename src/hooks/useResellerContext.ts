@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
+import { readImpersonationContext, matchesImpersonationTarget } from "@/lib/impersonation-context";
 
 const MAIN_HOSTS = [
   "fbflix.com.br",
@@ -50,6 +51,21 @@ export function useResellerContext() {
     let cancelled = false;
     (async () => {
       try {
+        const context = readImpersonationContext();
+        if (context.active) {
+          const { data: { user }, error } = await supabase.auth.getUser();
+          if (error || !matchesImpersonationTarget(context, user?.id)) return;
+          const { data: bindingData, error: bindingError } = await supabase.rpc("get_my_reseller_binding" as any);
+          const binding = Array.isArray(bindingData) ? bindingData[0] : bindingData;
+          if (bindingError || !binding?.slug || binding.is_owner) return;
+          const { data: publicData } = await supabase.rpc("get_reseller_public_by_slug", { _slug: binding.slug });
+          const reseller = Array.isArray(publicData) ? publicData[0] : publicData;
+          if (!cancelled && reseller?.id) {
+            setResellerId(reseller.id);
+            setResellerSlug(reseller.slug || binding.slug);
+          }
+          return; // Never use or overwrite the administrator's stored reseller context.
+        }
         const querySlug = (searchParams.get("r") || "").trim().toLowerCase();
         const redirectSlug = getSlugFromRedirect(searchParams);
         const host = typeof window !== "undefined" ? window.location.hostname.toLowerCase() : "";
