@@ -440,8 +440,15 @@ Deno.serve(async (req) => {
           }
           // Lia is inbound-only; the database authenticates, locks, deduplicates and
           // checks existing assignment and office hours before returning any reply.
+          const liaSender = String(body.sender?.id || body.data?.sender?.id || body.participant || body.data?.participant ||
+            body.key?.participant || body.message?.key?.participant || body.data?.key?.participant || body.data?.message?.key?.participant || "");
+          const liaRealSender = liaSender.match(/^\+?(\d{8,15})(?:@(?:s\.whatsapp\.net|c\.us))?$/i);
+          const liaIndividual = !/@g\.us|@broadcast|status@/i.test(rawChatStr) &&
+            !/@g\.us|@broadcast|status@/i.test(liaSender) &&
+            (!/@lid/i.test(rawChatStr) || liaRealSender?.[1] === phone) &&
+            String(body.connectedPhone || body.data?.connectedPhone || "").replace(/\D/g, "") !== phone;
           if (!notice && !saved.error && isIn && !isOut && raw._fbflix_verified_safe_reply === true &&
-              typeof messageId === "string" && !/@g\.us|@broadcast|status@|@lid/i.test(rawChatStr) &&
+              typeof messageId === "string" && liaIndividual &&
               /^\d{8,15}$/.test(phone) && WAPI_TOKEN && WAPI_INSTANCE_ID) {
             const moment = Number(body.moment ?? body.data?.moment);
             if (Number.isFinite(moment) && moment > 0) {
