@@ -5,8 +5,9 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
-import { supabase } from "@/integrations/supabase/client";
+import { supabase, impersonationVerification } from "@/integrations/supabase/client";
 import { User, Session } from "@supabase/supabase-js";
+import { readImpersonationContext, matchesImpersonationTarget } from "@/lib/impersonation-context";
 import { ThemeProvider } from "next-themes";
 import { useTickets } from "@/hooks/useTickets";
 import { useTeamPresenceTracker } from "@/hooks/useTeamPresence";
@@ -216,6 +217,13 @@ function ResellerAwareRedirect({ user, fallback }: { user: User; fallback: strin
   useEffect(() => {
     let cancelled = false;
     const mainHosts = ["fbflix.com.br", "www.fbflix.com.br", "fbflix1.lovable.app", "localhost"];
+
+    if (readImpersonationContext().active) {
+      checkIsReseller(user.id).then(value => {
+        if (!cancelled) setTarget(value ? "/revenda" : fallback);
+      }).catch(() => { if (!cancelled) setTarget(fallback); });
+      return () => { cancelled = true; };
+    }
 
     // FAST PATH: honor ?redirect=..., ?r=... or persisted reseller context after OAuth.
     // This keeps the customer inside the reseller context.
@@ -438,12 +446,16 @@ function AuthenticatedApp({ user, onLogout }: { user: User; onLogout: () => void
 const App = () => {
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
-  useTeamPresenceTracker(user?.id);
+  const impersonation = readImpersonationContext();
+  useTeamPresenceTracker(impersonation.active ? undefined : user?.id);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let mounted = true;
     let previousUserId: string | null = null;
+    const context = readImpersonationContext();
+    let verificationEpoch = 0;
+    let initialVerificationPending = context.active && !!impersonationVerification;
     const loadingTimeout = window.setTimeout(() => {
       if (!mounted) return;
       console.warn('[auth] Initialization timeout, forcing unauthenticated state');
@@ -452,7 +464,7 @@ const App = () => {
       setLoading(false);
     }, 8000);
 
-    const finishAuthInit = (nextSession: Session | null) => {
+    const commitAuthInit = (nextSession: Session | null) => {
       if (!mounted) return;
       window.clearTimeout(loadingTimeout);
       const nextUserId = nextSession?.user.id ?? null;
@@ -463,10 +475,38 @@ const App = () => {
       setLoading(false);
     };
 
+    const finishAuthInit = (nextSession: Session | null) => {
+      if (!mounted || initialVerificationPending) return;
+      if (!context.active) {
+        commitAuthInit(nextSession);
+        return;
+      }
+      const epoch = ++verificationEpoch;
+      if (!nextSession || !matchesImpersonationTarget(context, nextSession.user.id)) {
+        commitAuthInit(null);
+        return;
+      }
+      // The client-side ID is not proof of authorization. Confirm the actual
+      // authenticated user with Auth before rendering any customer routes.
+      // Start outside onAuthStateChange to avoid locking its initialization.
+      window.setTimeout(async () => {
+        try {
+          const { data, error } = await supabase.auth.getUser(nextSession.access_token);
+          if (!mounted || epoch !== verificationEpoch) return;
+          commitAuthInit(!error && matchesImpersonationTarget(context, data.user?.id) ? nextSession : null);
+        } catch {
+          if (mounted && epoch === verificationEpoch) commitAuthInit(null);
+        }
+      }, 0);
+    };
+
     // IMPORTANT: Do NOT use async/await inside onAuthStateChange to avoid deadlocks
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (event, session) => {
         finishAuthInit(session);
+        // A staff access tab is not an actual customer login. Never link the
+        // client's account to the opener's reseller or mark client activity.
+        if (context.active) return;
 
         // On sign-in, check staff redirect in a separate non-blocking call
         if (event === 'SIGNED_IN' && session?.user) {
@@ -545,14 +585,24 @@ const App = () => {
       }
     );
 
-    supabase.auth.getSession()
-      .then(({ data: { session } }) => {
-        finishAuthInit(session);
-      })
-      .catch((err) => {
-        console.warn('[auth] getSession failed:', err);
+    if (initialVerificationPending && impersonationVerification) {
+      // Do not display a previously stored session or a transient null while
+      // the selected customer's one-time token is still being exchanged.
+      impersonationVerification.then(nextSession => {
+        initialVerificationPending = false;
+        finishAuthInit(nextSession);
+      }).catch(() => {
+        initialVerificationPending = false;
         finishAuthInit(null);
       });
+    } else {
+      supabase.auth.getSession()
+        .then(({ data: { session } }) => finishAuthInit(session))
+        .catch((err) => {
+          console.warn('[auth] getSession failed:', err);
+          finishAuthInit(null);
+        });
+    }
 
     return () => {
       mounted = false;
@@ -562,11 +612,24 @@ const App = () => {
   }, []);
 
   const handleLogout = async () => {
-    await supabase.auth.signOut();
+    await supabase.auth.signOut(impersonation.active ? { scope: "local" } : undefined);
   };
 
   if (loading) {
     return <AuthLoadingScreen />;
+  }
+
+  if (impersonation.active && (!user || !matchesImpersonationTarget(impersonation, user.id))) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#0a0505] text-white px-6">
+        <div className="max-w-md rounded-2xl border border-amber-500/40 bg-zinc-900 p-6 space-y-4">
+          <p className="text-xs font-bold text-amber-400 uppercase">Consulta administrativa interrompida</p>
+          <h1 className="text-xl font-bold">Não foi possível validar o cliente selecionado.</h1>
+          <p className="text-sm text-white/70">Para evitar mostrar dados de outra conta, nenhuma informação foi carregada. Feche esta aba e abra o cliente novamente pelo painel administrativo. Para contas bloqueadas, utilize a consulta de dados.</p>
+          <button type="button" className="px-4 py-2 rounded-md bg-white/10 hover:bg-white/20" onClick={() => window.close()}>Fechar aba</button>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -705,7 +768,7 @@ const App = () => {
 
                 {/* Protected routes */}
                 {user ? (
-                  <Route path="/*" element={<AuthenticatedApp user={user} onLogout={handleLogout} />} />
+                  <Route path="/*" element={<AuthenticatedApp key={user.id} user={user} onLogout={handleLogout} />} />
                 ) : (
                   <Route path="*" element={<AuthRedirectPreservingLocation />} />
                 )}
