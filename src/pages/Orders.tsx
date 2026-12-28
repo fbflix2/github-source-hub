@@ -208,10 +208,9 @@ export default function Orders() {
       for (let i = 0; i < orderIds.length; i += 100) {
         const batch = orderIds.slice(i, i + 100);
         for (let offset = 0; ; offset += 500) {
-          const { data, error } = await supabase
-            .from("order_items")
+          const { data, error } = await (supabase as any)
+            .rpc("asset_list_order_items", { p_order_ids: batch })
             .select("*, products:product_id(icon_type)")
-            .in("order_id", batch)
             .order("id", { ascending: true })
             .range(offset, offset + 499);
           if (error) { console.error("Erro ao carregar itens:", error); setLoading(false); return; }
@@ -222,10 +221,17 @@ export default function Orders() {
 
       // Fetch ALL stock_items linked to order_items
       const itemIds = (itemsData || []).map((i) => i.id);
-      const { data: allStockItems } = await supabase
-        .from("stock_items")
-        .select("id, order_item_id, status, type, parent_id, name, identification, identification_link, created_at")
-        .in("order_item_id", itemIds.length > 0 ? itemIds : ["__none__"]).is("deleted_at", null);
+      const allStockItems: any[] = [];
+      for (let i=0; i<itemIds.length; i+=500) {
+        for(let offset=0;;offset+=500) {
+          const {data,error}=await (supabase as any).rpc("asset_list_stock_items",{p_order_item_ids:itemIds.slice(i,i+500)})
+            .select("id, order_item_id, status, type, parent_id, name, identification, identification_link, created_at")
+            .order("id").range(offset,offset+499);
+          if(error){console.error("Erro ao carregar estoque:",error);setLoading(false);return;}
+          allStockItems.push(...(data??[]));
+          if(!data||data.length<500) break;
+        }
+      }
 
       // Separate parents (no parent_id) and children (have parent_id)
       const parentStockItems = (allStockItems || []).filter((s: any) => !s.parent_id).sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))||a.id.localeCompare(b.id));

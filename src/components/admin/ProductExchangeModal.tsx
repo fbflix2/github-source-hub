@@ -236,19 +236,22 @@ export default function ProductExchangeModal({ open, onOpenChange, orderItem, or
 
       // 3. Update the FIRST unit on the existing order_item (WITHOUT payment flag first)
       const first = linkedItems[0];
-      const firstDelivery = { ...first.deliveryData };
-      await supabase.from("order_items").update({
+      const firstDelivery: Record<string,any> = { ...first.deliveryData };
+      if(priceDiff>0) firstDelivery._exchange_pending_payment={amount:priceDiff,original_product:orderItem.product_name,created_at:exchangeTimestamp,ready:false};
+      const {error:firstItemError}=await supabase.from("order_items").update({
         product_id: first.product.id,
         name: first.product.name,
         price: first.product.price,
         quantity: 1,
         delivery_data: Object.keys(firstDelivery).length > 0 ? firstDelivery : null,
       }).eq("id", orderItem.order_item_id);
+      if(firstItemError) throw firstItemError;
 
-      await supabase.from("stock_items").update({
+      const {error:firstStockError}=await supabase.from("stock_items").update({
         order_item_id: orderItem.order_item_id,
         status: "vendido",
       }).eq("id", first.stockItemId);
+      if(firstStockError) throw firstStockError;
 
       // Collect all new order item IDs for lock step
       const allNewOrderItemIds: string[] = [];
@@ -256,7 +259,8 @@ export default function ProductExchangeModal({ open, onOpenChange, orderItem, or
       // 4. Create NEW order_items for remaining units
       for (let i = 1; i < linkedItems.length; i++) {
         const item = linkedItems[i];
-        const itemDelivery = { ...item.deliveryData };
+        const itemDelivery: Record<string,any> = { ...item.deliveryData };
+        if(priceDiff>0) itemDelivery._exchange_locked=exchangeTimestamp;
         const { data: newOI, error: oiErr } = await supabase.from("order_items").insert({
           order_id: orderId,
           product_id: item.product.id,
@@ -269,10 +273,11 @@ export default function ProductExchangeModal({ open, onOpenChange, orderItem, or
         if (oiErr) throw oiErr;
         allNewOrderItemIds.push(newOI.id);
 
-        await supabase.from("stock_items").update({
+        const {error:newStockError}=await supabase.from("stock_items").update({
           order_item_id: newOI.id,
           status: "vendido",
         }).eq("id", item.stockItemId);
+        if(newStockError) throw newStockError;
       }
 
       // 4b. FINAL STEP: Apply payment flag / lock AFTER all stock operations
@@ -293,6 +298,7 @@ export default function ProductExchangeModal({ open, onOpenChange, orderItem, or
           amount: priceDiff,
           original_product: orderItem.product_name,
           created_at: exchangeTimestamp,
+          ready: false,
         };
 
         const { error: flagErr } = await supabase.from("order_items").update({
@@ -318,10 +324,14 @@ export default function ProductExchangeModal({ open, onOpenChange, orderItem, or
 
           sibDD._exchange_locked = exchangeTimestamp;
 
-          await supabase.from("order_items").update({
+          const {error:siblingLockError}=await supabase.from("order_items").update({
             delivery_data: sibDD,
           }).eq("id", sibId);
+          if(siblingLockError) throw siblingLockError;
         }
+        freshDD._exchange_pending_payment.ready=true;
+        const {error:readyError}=await supabase.from("order_items").update({delivery_data:freshDD}).eq("id",orderItem.order_item_id);
+        if(readyError) throw readyError;
       }
 
       // 5. Adjust wallet (only credit for cheaper items; debit is handled by client payment)
@@ -406,15 +416,15 @@ export default function ProductExchangeModal({ open, onOpenChange, orderItem, or
          .eq("user_id", clientUserId)
          .maybeSingle();
  
-       if (userProfile?.lauth_enabled && userProfile?.lauth_email) {
-         for (const item of linkedItems) {
+       if (priceDiff<=0 && userProfile?.lauth_enabled && userProfile?.lauth_email) {
+         for (const [index,item] of linkedItems.entries()) {
            if (item.deliveryData.idPerfil) {
              console.log(`[exchange] Triggering Lauth transfer for profile ${item.deliveryData.idPerfil}`);
              supabase.functions.invoke('lauth-transfer', {
                body: { 
                  profileId: item.deliveryData.idPerfil, 
                  email: userProfile.lauth_email, 
-                 itemId: orderItem.order_item_id // Use the first order item id as reference
+                 itemId: index===0 ? orderItem.order_item_id : allNewOrderItemIds[index-1]
                }
              });
            }

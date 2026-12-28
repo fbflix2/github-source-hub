@@ -106,7 +106,7 @@ export default function ItemDetails() {
   const [pageName, setPageName] = useState<string | null>(null);
   const [pageReceivedByClient, setPageReceivedByClient] = useState(false);
   const [confirmingReceipt, setConfirmingReceipt] = useState(false);
-  const [exchangePendingPayment, setExchangePendingPayment] = useState<{ amount: number; original_product: string; created_at: string } | null>(null);
+  const [exchangePendingPayment, setExchangePendingPayment] = useState<{ amount: number; original_product: string; created_at: string; ready?: boolean } | null>(null);
   const [exchangeLocked, setExchangeLocked] = useState(false);
   const [requestingPage, setRequestingPage] = useState(false);
   const [clientFullName, setClientFullName] = useState<string | null>(null);
@@ -161,8 +161,8 @@ export default function ItemDetails() {
       }
 
       // Fetch order item
-      const { data: itemData } = await supabase
-        .from("order_items")
+      const { data: itemData } = await (supabase as any)
+        .rpc("asset_list_order_items", { p_order_ids: [orderData.id] })
         .select("*")
         .eq("id", itemId)
         .eq("order_id", orderData.id)
@@ -239,8 +239,8 @@ export default function ItemDetails() {
       }
 
       // Fetch linked stock_item (including combo children)
-      const { data: stockItems, error: stockError } = await supabase
-        .from("stock_items")
+      const { data: stockItems, error: stockError } = await (supabase as any)
+        .rpc("asset_list_stock_items", { p_order_item_ids: [itemId] })
         .select("*")
         .eq("order_item_id", itemId)
         .is("deleted_at", null)
@@ -401,8 +401,8 @@ export default function ItemDetails() {
             } else {
             // Aggregate BM links from all items of THIS order that share the same product
             let allOrderItems: any[] = [{ id: itemData.id, delivery_data: itemData.delivery_data }];
-            const { data: siblingItems } = await supabase
-              .from("order_items")
+            const { data: siblingItems } = await (supabase as any)
+              .rpc("asset_list_order_items", { p_order_ids: [orderData.id] })
               .select("id, product_id, delivery_data, created_at")
               .eq("order_id", orderData.id)
               .eq("product_id", itemData.product_id)
@@ -425,8 +425,8 @@ export default function ItemDetails() {
               });
 
               // 2. stock_items identification_link + saved data across all items
-              const { data: bmStockItems } = await supabase
-                .from("stock_items")
+              const { data: bmStockItems } = await (supabase as any)
+                .rpc("asset_list_stock_items", { p_order_item_ids: itemIds })
                 .select("identification_link, data, name")
                 .in("order_item_id", itemIds)
                 .eq("type", "bm");
