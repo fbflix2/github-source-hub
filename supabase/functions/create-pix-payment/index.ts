@@ -60,6 +60,8 @@ Deno.serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
+    const { data: profile, error: profileError } = await adminClient.from("profiles").select("status").eq("user_id",userId).maybeSingle();
+    if (profileError || profile?.status !== "active") return new Response(JSON.stringify({error:"Cliente indisponível"}),{status:403,headers:{...corsHeaders,"Content-Type":"application/json"}});
     if (order_id) {
       const {error: validationError}=await adminClient.rpc("safebm_prepare_external",{p_user:userId,p_order:order_id,p_amount:numericAmount,p_renewals:Array.isArray(safe_bm_renewal_ids)?safe_bm_renewal_ids:[]});
       if(validationError) return new Response(JSON.stringify({error:validationError.message}),{status:409,headers:{...corsHeaders,"Content-Type":"application/json"}});
@@ -139,7 +141,7 @@ Deno.serve(async (req) => {
 
     // Create payment record
     const paymentCode = `PIX-${Date.now()}`;
-    const { data: payment, error: paymentError } = await supabase
+    const { data: payment, error: paymentError } = await adminClient
       .from("payments")
       .insert({
         user_id: userId,
@@ -335,7 +337,7 @@ async function createResellerMpPix(p: {
     status, headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
   const paymentCode = `PIX-${Date.now()}`;
-  const { data: payment, error: paymentError } = await p.supabase
+  const { data: payment, error: paymentError } = await p.adminClient
     .from("payments")
     .insert({
       user_id: p.userId, amount: p.numericAmount, code: paymentCode,
