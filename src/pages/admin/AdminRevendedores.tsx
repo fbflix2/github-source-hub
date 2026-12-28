@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { launchImpersonation } from "@/lib/launch-impersonation";
+import ClientAccountPreviewModal from "@/components/admin/ClientAccountPreviewModal";
+import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -58,6 +61,7 @@ const emptyForm: ResellerFormData = {
 };
 
 export default function AdminRevendedores() {
+  const { role } = useAdminAuth();
   const [resellers, setResellers] = useState<Reseller[]>([]);
   const [loading, setLoading] = useState(true);
   const [openModal, setOpenModal] = useState(false);
@@ -66,6 +70,7 @@ export default function AdminRevendedores() {
   const [saving, setSaving] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [impersonating, setImpersonating] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<string | null>(null);
   const [balanceReseller, setBalanceReseller] = useState<Reseller | null>(null);
   const [balanceAmount, setBalanceAmount] = useState<string>("");
   const [balanceDescription, setBalanceDescription] = useState<string>("");
@@ -180,29 +185,17 @@ export default function AdminRevendedores() {
   };
 
   const handleImpersonate = async (userId: string) => {
+    const selected = resellers.find(reseller => reseller.user_id === userId);
+    if (role !== "admin" || selected?.status !== "active") {
+      setPreviewTarget(userId);
+      return;
+    }
     setImpersonating(userId);
     try {
-      const newWindow = window.open("about:blank", "_blank");
-      const { data: { session } } = await supabase.auth.getSession();
-      const res = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/impersonate-user`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session?.access_token}`,
-            apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-          },
-          body: JSON.stringify({ target_user_id: userId, admin_origin: window.location.origin }),
-        }
-      );
-      const result = await res.json();
-      if (!res.ok) throw new Error(result.error || "Erro ao acessar conta");
-      if (newWindow) newWindow.location.href = result.url;
-      else window.open(result.url, "_blank");
-      toast.success("Link de acesso aberto em nova aba");
+      await launchImpersonation(userId);
+      toast.success("Acesso vinculado ao cliente aberto em nova aba.");
     } catch (err: any) {
-      toast.error(err.message || "Erro ao acessar conta");
+      toast.error(err.message || "Erro ao acessar conta do cliente");
     } finally {
       setImpersonating(null);
     }
@@ -747,6 +740,7 @@ export default function AdminRevendedores() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {previewTarget && <ClientAccountPreviewModal key={previewTarget} targetUserId={previewTarget} onClose={() => setPreviewTarget(null)} />}
     </div>
   );
 }
@@ -757,5 +751,6 @@ function StatCard({ label, value }: { label: string; value: number | string }) {
       <p className="text-[10px] uppercase tracking-wider text-muted-foreground">{label}</p>
       <p className="text-2xl font-bold text-foreground mt-1">{value}</p>
     </Card>
+
   );
 }
