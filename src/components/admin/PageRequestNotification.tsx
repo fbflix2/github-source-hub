@@ -133,84 +133,20 @@ export function PageRequestNotification() {
     }
     setConfirming(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      await supabase
-        .from("page_requests")
-        .update({
-          status: "confirmed",
-          confirmed_at: new Date().toISOString(),
-          confirmed_by: user?.id || null,
-        })
-        .eq("id", req.id);
-
-      // Update delivery_data on order_item with page name
-      const { data: item } = await supabase
-        .from("order_items")
-        .select("delivery_data")
-        .eq("id", req.order_item_id)
-        .single();
-
-      if (item) {
-        await supabase
-          .from("order_items")
-          .update({
-            delivery_data: {
-              ...(item.delivery_data as any || {}),
-              pageConfirmedAt: new Date().toISOString(),
-              pageName: pageName,
-            },
-          })
-          .eq("id", req.order_item_id);
-      }
-
-      // WhatsApp notification to the client (fire & forget)
-      try {
-        const { data: profile } = await supabase
-          .from("profiles")
-          .select("phone, full_name")
-          .eq("user_id", req.user_id)
-          .maybeSingle();
-
-        const phone = (profile as any)?.phone as string | undefined;
-        if (phone) {
-          const firstName = ((req.client_name || (profile as any)?.full_name || "") as string)
-            .trim()
-            .split(" ")[0] || "cliente";
-          const perfis = (req.profile_links || []).filter(Boolean);
-          const perfilLinha = perfis.length
-            ? perfis.map((l) => `• ${l}`).join("\n")
-            : "—";
-
-          const message =
-            `Olá, ${firstName}! 👋\n\n` +
-            `Acabamos de enviar sua página para o perfil:\n${perfilLinha}\n\n` +
-            `📄 *Página enviada:* ${pageName}\n` +
-            `🧾 *Pedido:* ${req.order_code}\n\n` +
-            `Qualquer dúvida é só chamar por aqui. Obrigado pela preferência! 🚀`;
-
-          supabase.functions.invoke("wapi-send", {
-            body: {
-              action: "send-text",
-              phone,
-              message,
-              user_id: req.user_id,
-              event_key: "page_delivered",
-              metadata: {
-                order_code: req.order_code,
-                order_item_id: req.order_item_id,
-                page_name: pageName,
-              },
-            },
-          }).catch(() => {});
-        }
-      } catch {}
-
-      toast({ title: "Página confirmada!", description: `Pedido ${req.order_code} — Página: ${pageName}` });
+      const {data,error}=await supabase.functions.invoke("wapi-send", {
+        body:{action:"confirm-page-delivery",request_id:req.id,page_name:pageName},
+      });
+      if(error||!data?.success||!data?.confirmed) throw new Error(error?.message||data?.error||"Não foi possível confirmar a página");
+      const noticeStatus=data.notice_status;
+      const description=noticeStatus==="sent" ? "Aviso aceito pelo WhatsApp."
+        : noticeStatus==="skipped" ? "Aviso não enviado: contato indisponível ou cliente de revendedor."
+        : "Página confirmada, mas o aviso não foi confirmado. Consulte o histórico antes de reenviar.";
+      toast({title: "Página confirmada!", description, ...(noticeStatus!=="sent"?{variant:"destructive" as const}:{})});
       setRequests(prev => prev.filter(r => r.id !== req.id));
       setSelectedRequest(null);
       setOpen(false);
     } catch (err) {
-      toast({ title: "Erro ao confirmar", variant: "destructive" });
+      toast({ title: "Erro ao confirmar", description: err instanceof Error ? err.message : "Confira o andamento do pedido antes de repetir.", variant: "destructive" });
     } finally {
       setConfirming(false);
     }
