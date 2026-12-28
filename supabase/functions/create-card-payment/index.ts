@@ -240,6 +240,9 @@ Deno.serve(async (req) => {
     }
 
     if (mpData.status === "approved" && order_id) {
+      // The verified gateway payment is already committed. Transition the bound order before fulfillment.
+      const {error:orderError}=await supabaseAdmin.from("orders").update({status:"completed"}).eq("id",order_id).eq("user_id",userId).in("status",["pending","processing","abandoned","payment_failed","pending_fulfillment","completed"]);
+      if(orderError) return new Response(JSON.stringify({error:"Pedido exige conciliação"}),{status:409,headers:{...corsHeaders,"Content-Type":"application/json"}});
       const fulfilled = await fulfillMissingStockItems(supabaseAdmin, order_id);
       console.log(`[create-card-payment] Auto-fulfilled ${fulfilled} stock item(s) for order ${order_id}`);
     }
