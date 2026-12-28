@@ -128,6 +128,12 @@ async function assignScaleProComboItems(
 
 async function fulfillOrder(supabase: any, orderId: string, userId: string) {
   try {
+    const { data: order, error: orderError } = await supabase.from("orders").select("id,user_id,total,status").eq("id",orderId).maybeSingle();
+    if (orderError || !order || order.user_id !== userId || ['cancelled','refunded'].includes(order.status)) return 0;
+    const { data: proof, error: proofError } = await supabase.from("payments")
+      .select("id").eq("order_id",orderId).eq("user_id",userId).eq("status","completed")
+      .eq("gateway","openpix").eq("amount",order.total).limit(1).maybeSingle();
+    if (proofError || !proof) return 0;
     const { data: orderItems } = await supabase.from("order_items").select("*").eq("order_id", orderId);
 
     const { data: userProfile } = await supabase
@@ -369,7 +375,7 @@ Deno.serve(async (req) => {
     return ok({ received: true, warning: "invalid_json" });
   }
 
-  console.log("[openpix-webhook] Event received:", JSON.stringify(body).substring(0, 500));
+  console.log("[openpix-webhook] Event received");
 
   // OpenPix test event during webhook creation — must respond 200
   const event = body?.event || body?.evento || "";
@@ -436,12 +442,29 @@ Deno.serve(async (req) => {
     if(safeResult==="review") return new Response("SafeBM reconciliation required",{status:409,headers:corsHeaders});
 
 
+    // Wallet recharge has its own atomic, replay-safe server transaction.
+    if (!existingPayment.order_id && (meta.type || "wallet_recharge") === "wallet_recharge") {
+      const { data: result, error } = await supabase.rpc("finance_credit_verified_recharge", {
+        p_payment: paymentId, p_gateway: "openpix", p_amount: Number(verifiedCharge.value)/100,
+        p_reference: verifiedCharge.identifier || chargeRef,
+      });
+      if (error || !["completed","already_completed"].includes(result)) return new Response("payment reconciliation required",{status:409,headers:corsHeaders});
+      return ok({received:true,recharge_confirmed:true,already_processed:result==="already_completed"});
+    }
+    if (!existingPayment.order_id && !['invoice_link','ct_subscription','ct_renewal'].includes(String(meta.type))) return new Response("payment reconciliation required",{status:409,headers:corsHeaders});
+    if (existingPayment.order_id) {
+      const { data: order, error } = await supabase.from("orders").select("user_id,total,status").eq("id",existingPayment.order_id).maybeSingle();
+      if (error || !order || order.user_id !== existingPayment.user_id ||
+          Math.round(Number(order.total)*100) !== Math.round(Number(existingPayment.amount)*100) ||
+          ['cancelled','refunded'].includes(order.status)) return new Response("order reconciliation required",{status:409,headers:corsHeaders});
+    }
+
     if (existingPayment.status === "completed") {
       if (existingPayment.order_id) await fulfillOrder(supabase, existingPayment.order_id, existingPayment.user_id);
       return ok({ received: true, already_processed: true });
     }
 
-    const { data: updatedPayment } = await supabase
+    const { data: updatedPayment, error: updatePaymentError } = await supabase
       .from("payments")
       .update({
         status: "completed",
@@ -454,10 +477,11 @@ Deno.serve(async (req) => {
         },
       })
       .eq("id", paymentId)
-      .neq("status", "completed")
+      .in("status", ["pending","processing"])
       .select("id")
       .maybeSingle();
 
+    if (updatePaymentError) return new Response("payment reconciliation required",{status:409,headers:corsHeaders});
     if (!updatedPayment) {
       if (existingPayment.order_id) await fulfillOrder(supabase, existingPayment.order_id, existingPayment.user_id);
       return ok({ received: true, race_resolved: true });
@@ -575,46 +599,16 @@ Deno.serve(async (req) => {
         }
       }
     } else if (isWalletRecharge) {
-      const { data: profile } = await supabase.from("profiles").select("balance").eq("user_id", userId).single();
-      const newBalance = (profile?.balance || 0) + amount;
-      await supabase.from("profiles").update({ balance: newBalance }).eq("user_id", userId);
-      await supabase.from("wallet_transactions").insert({
-        user_id: userId, type: "deposit", title: "Recarga via PIX",
-        amount, balance_after: newBalance, reference_id: paymentId,
-      });
-      await supabase.from("notifications").insert({
-        title: "Recarga de Saldo",
-        message: `Cliente recarregou R$ ${amount.toFixed(2)} via PIX. Novo saldo: R$ ${newBalance.toFixed(2)}`,
-        type: "wallet", global: true,
-      });
-
-      // Se o usuário for revendedor, converte automaticamente em créditos de revenda
-      const { data: resellerRow } = await supabase
-        .from("resellers")
-        .select("id, balance_credits, status")
-        .eq("user_id", userId)
-        .maybeSingle();
-      if (resellerRow && ["active", "warning"].includes(resellerRow.status)) {
-        const newCredits = Number(resellerRow.balance_credits || 0) + amount;
-        await supabase.from("resellers").update({ balance_credits: newCredits, updated_at: new Date().toISOString() }).eq("id", resellerRow.id);
-        await supabase.from("reseller_credit_ledger").insert({
-          reseller_id: resellerRow.id, type: "recharge", amount,
-          balance_after: newCredits, reference_id: paymentId,
-          description: "Recarga PIX convertida em créditos de revenda",
-        });
-        await supabase.from("profiles").update({ balance: newBalance - amount }).eq("user_id", userId);
-        await supabase.from("wallet_transactions").insert({
-          user_id: userId, type: "debit", title: "Conversão em créditos de revenda",
-          amount, balance_after: newBalance - amount, reference_id: paymentId,
-        });
-      }
+      // Unrecognized recharge metadata must never fall through to credit.
+      return new Response("payment reconciliation required",{status:409,headers:corsHeaders});
     } else if (orderId) {
       const { data: orderData } = await supabase
         .from("orders")
         .select("code, reseller_id")
         .eq("id", orderId)
         .single();
-      await supabase.from("orders").update({ status: "completed" }).eq("id", orderId);
+      const { error: completeOrderError } = await supabase.from("orders").update({ status: "completed" }).eq("id", orderId);
+      if (completeOrderError) return new Response("order reconciliation required",{status:409,headers:corsHeaders});
       await supabase.from("wallet_transactions").insert({
         user_id: userId, type: "debit",
         title: `Compra via PIX — ${orderData?.code || "pedido"}`,
@@ -647,6 +641,6 @@ Deno.serve(async (req) => {
   } catch (error) {
     console.error("[openpix-webhook] Processing error:", error);
     // Return 200 so OpenPix doesn't retry indefinitely / to register webhook
-    return ok({ received: true, error: String(error).substring(0, 200) });
+    return new Response("payment processing unavailable",{status:503,headers:corsHeaders});
   }
 });
