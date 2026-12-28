@@ -89,7 +89,7 @@ Deno.serve(async (req) => {
       // No JSON body — might be IPN query-param style
     }
     
-    console.log("Webhook received - body:", JSON.stringify(body), "query:", url.search);
+    console.log("Mercado Pago webhook received");
 
     // Extract payment ID from various MP webhook formats
     if (body.data && typeof body.data === 'object' && (body.data as Record<string, unknown>).id) {
@@ -136,7 +136,7 @@ Deno.serve(async (req) => {
 
     // Fetch payment details from Mercado Pago
     const mpResponse = await fetch(
-      `https://api.mercadopago.com/v1/payments/${mpPaymentId}`,
+      `https://api.mercadopago.com/v1/payments/${encodeURIComponent(mpPaymentId)}`,
       {
         headers: { Authorization: `Bearer ${verifyToken}` },
       }
@@ -155,10 +155,13 @@ Deno.serve(async (req) => {
         // Fetch existing payment to preserve metadata fields (e.g. type)
         const { data: existingPmt } = await supabase
           .from("payments")
-          .select("metadata")
+          .select("metadata,gateway,gateway_reference,status")
           .eq("id", mpPayment.external_reference)
           .single();
 
+        if (!existingPmt || existingPmt.gateway !== "mercadopago" ||
+            String(existingPmt.gateway_reference || "") !== String(mpPayment.id || "") ||
+            existingPmt.status === "completed") return new Response("payment reconciliation required",{status:409,headers:corsHeaders});
         const existingMeta = typeof existingPmt?.metadata === 'object' && existingPmt?.metadata ? existingPmt.metadata : {};
 
         await supabase
@@ -193,7 +196,7 @@ Deno.serve(async (req) => {
     // Check if already processed
     const { data: existingPayment } = await supabase
       .from("payments")
-      .select("id, status, user_id, amount, order_id, metadata")
+      .select("id, status, user_id, amount, order_id, metadata, gateway, gateway_reference")
       .eq("id", paymentId)
       .single();
 
@@ -204,6 +207,27 @@ Deno.serve(async (req) => {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
+
+    if (existingPayment.gateway !== "mercadopago" || !existingPayment.gateway_reference ||
+        String(existingPayment.gateway_reference) !== String(mpPayment.id) ||
+        mpPayment.currency_id !== "BRL" || !Number.isFinite(Number(mpPayment.transaction_amount)) ||
+        Math.round(Number(mpPayment.transaction_amount)*100) !== Math.round(Number(existingPayment.amount)*100)) {
+      return new Response("payment not verified",{status:409,headers:corsHeaders});
+    }
+    const verifiedMeta = typeof existingPayment.metadata === "object" && existingPayment.metadata ? existingPayment.metadata as Record<string,unknown> : {};
+    if (verifiedMeta.gateway_owner === "reseller" && verifiedMeta.reseller_id !== resellerParam)
+      return new Response("gateway not verified",{status:409,headers:corsHeaders});
+    if (existingPayment.order_id) {
+      const { data: order,error } = await supabase.from("orders").select("user_id,total,status").eq("id",existingPayment.order_id).maybeSingle();
+      if(error || !order || order.user_id !== existingPayment.user_id || Math.round(Number(order.total)*100) !== Math.round(Number(existingPayment.amount)*100) ||
+        ["cancelled","refunded"].includes(String(order.status))) return new Response("order reconciliation required",{status:409,headers:corsHeaders});
+    } else if ((verifiedMeta.type || "wallet_recharge") === "wallet_recharge") {
+      const { data: result,error } = await supabase.rpc("finance_credit_verified_recharge",{
+        p_payment:existingPayment.id,p_gateway:"mercadopago",p_amount:Number(mpPayment.transaction_amount),p_reference:String(mpPayment.id),
+      });
+      if(error || !["completed","already_completed"].includes(result)) return new Response("payment reconciliation required",{status:409,headers:corsHeaders});
+      return new Response(JSON.stringify({received:true,recharge_confirmed:true,already_processed:result==="already_completed"}),{status:200,headers:{...corsHeaders,"Content-Type":"application/json"}});
+    } else if (verifiedMeta.type !== "invoice_link") return new Response("payment reconciliation required",{status:409,headers:corsHeaders});
 
     if (existingPayment.status === "completed") {
       console.log("Payment already processed:", paymentId);
@@ -233,10 +257,11 @@ Deno.serve(async (req) => {
         },
       })
       .eq("id", paymentId)
-      .neq("status", "completed")
+      .in("status", ["pending","processing"])
       .select("id")
       .maybeSingle();
 
+    if (updateError) return new Response("payment reconciliation required",{status:409,headers:corsHeaders});
     if (!updatedPayment) {
       console.log("Payment was already completed by another request (race condition prevented):", paymentId);
       if (orderId) {
@@ -281,60 +306,7 @@ Deno.serve(async (req) => {
     }
 
     if (isWalletRecharge) {
-      // ========== WALLET RECHARGE FLOW ==========
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("balance")
-        .eq("user_id", userId)
-        .single();
-
-      const currentBalance = profile?.balance || 0;
-      const newBalance = currentBalance + amount;
-
-      await supabase
-        .from("profiles")
-        .update({ balance: newBalance })
-        .eq("user_id", userId);
-
-      await supabase.from("wallet_transactions").insert({
-        user_id: userId,
-        type: "deposit",
-        title: "Recarga via PIX",
-        amount: amount,
-        balance_after: newBalance,
-        reference_id: paymentId,
-      });
-
-      // Notify admin about wallet recharge
-      await supabase.from("notifications").insert({
-        title: "Recarga de Saldo",
-        message: `Cliente recarregou R$ ${amount.toFixed(2)} via PIX. Novo saldo: R$ ${newBalance.toFixed(2)}`,
-        type: "wallet",
-        global: true,
-      });
-
-      console.log(`Credited R$ ${amount} to user ${userId}. New balance: ${newBalance}`);
-
-      // Se o usuário for revendedor, converte automaticamente em créditos de revenda
-      const { data: resellerRow } = await supabase
-        .from("resellers")
-        .select("id, balance_credits, status")
-        .eq("user_id", userId)
-        .maybeSingle();
-      if (resellerRow && ["active", "warning"].includes(resellerRow.status)) {
-        const newCredits = Number(resellerRow.balance_credits || 0) + amount;
-        await supabase.from("resellers").update({ balance_credits: newCredits, updated_at: new Date().toISOString() }).eq("id", resellerRow.id);
-        await supabase.from("reseller_credit_ledger").insert({
-          reseller_id: resellerRow.id, type: "recharge", amount,
-          balance_after: newCredits, reference_id: paymentId,
-          description: "Recarga convertida em créditos de revenda",
-        });
-        await supabase.from("profiles").update({ balance: newBalance - amount }).eq("user_id", userId);
-        await supabase.from("wallet_transactions").insert({
-          user_id: userId, type: "debit", title: "Conversão em créditos de revenda",
-          amount, balance_after: newBalance - amount, reference_id: paymentId,
-        });
-      }
+      return new Response("payment reconciliation required",{status:409,headers:corsHeaders});
     } else if (orderId) {
       // ========== ORDER PAYMENT FLOW ==========
        console.log(`Processing order payment for order ${orderId} (user: ${userId})`);
@@ -357,10 +329,9 @@ Deno.serve(async (req) => {
         .single();
 
       // Mark order as completed
-      await supabase
-        .from("orders")
-        .update({ status: "completed" })
-        .eq("id", orderId);
+      const { error: completeOrderError } = await supabase
+        .from("orders").update({ status: "completed" }).eq("id", orderId);
+      if (completeOrderError) return new Response("order reconciliation required",{status:409,headers:corsHeaders});
 
       // Record in wallet_transactions so it appears in client history
       await supabase.from("wallet_transactions").insert({
