@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { WhatsAppFlows } from "@/components/admin/WhatsAppFlows";
+import { LiaTriageSettings } from "@/components/admin/LiaTriageSettings";
 import { WhatsAppNewContactNotice } from "@/components/admin/WhatsAppNewContactNotice";
 
 const EVENT_KEYS = [
@@ -1408,6 +1409,7 @@ export default function AdminWhatsApp() {
       )}
 
       <WhatsAppNewContactNotice />
+      <LiaTriageSettings />
 
       {/* Stats Overview */}
       <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">

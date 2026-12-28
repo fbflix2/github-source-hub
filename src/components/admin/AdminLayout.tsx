@@ -6,6 +6,7 @@ import { AdminHeader } from "./AdminHeader";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { WapiDisconnectedAlert } from "./WapiDisconnectedAlert";
 import { PageRequestNotification } from "./PageRequestNotification";
+import { LiaTriagePopup } from "./LiaTriagePopup";
 import { SafeBMReplyPopup } from "./SafeBMReplyPopup";
 import { PendingSafeBMPopup } from "./PendingSafeBMPopup";
 import { AdminSupportDock } from "./AdminSupportDock";
@@ -98,6 +99,7 @@ export function AdminLayout() {
         <PageRequestNotification />
         <PendingSafeBMPopup />
         <SafeBMReplyPopup />
+        <LiaTriagePopup />
         <AdminSupportDock />
       </div>
     );
@@ -127,6 +129,7 @@ export function AdminLayout() {
         <PageRequestNotification />
         <PendingSafeBMPopup />
         <SafeBMReplyPopup />
+        <LiaTriagePopup />
         <AdminSupportDock />
       </main>
     </div>

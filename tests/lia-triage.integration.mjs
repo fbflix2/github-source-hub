@@ -1,0 +1,57 @@
+// Run with PGLITE_MODULE=path/to/pglite/dist/index.js node tests/lia-triage.integration.mjs
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+const {PGlite}=await import(process.env.PGLITE_MODULE || "@electric-sql/pglite");
+const db=new PGlite();
+await db.exec(`
+CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
+CREATE SCHEMA auth; CREATE SCHEMA staff_security;
+CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$SELECT null::uuid$$;
+CREATE FUNCTION staff_security.current_allowed() RETURNS boolean LANGUAGE sql AS $$SELECT true$$;
+CREATE TYPE public.app_role AS ENUM ('admin','moderator');
+CREATE FUNCTION public.has_role(uuid,public.app_role) RETURNS boolean LANGUAGE sql AS $$SELECT false$$;
+CREATE TABLE public.wa_new_contact_notice_settings(id int,webhook_secret text);
+INSERT INTO public.wa_new_contact_notice_settings VALUES (1,repeat('a',64));
+CREATE TABLE public.wa_new_contact_notice_attempts(source_message_id text);
+CREATE TABLE public.wa_support_away_attempts(source_message_id text);
+CREATE TABLE public.test_away(enabled boolean);
+INSERT INTO public.test_away VALUES(false);
+CREATE FUNCTION public.wa_support_away_window(timestamptz) RETURNS TABLE(window_start timestamp, kind text) LANGUAGE sql AS $$SELECT CASE WHEN enabled THEN now()::timestamp ELSE null END,'closed' FROM public.test_away$$;
+CREATE FUNCTION public.wa_notice_phone_key(text) RETURNS text LANGUAGE sql AS $$SELECT regexp_replace($1,'[^0-9]','','g')$$;
+CREATE TABLE public.departments(id uuid PRIMARY KEY,name text,active boolean);
+CREATE TABLE public.profiles(user_id uuid,department_id uuid,reseller_id uuid,phone text);
+CREATE TABLE public.user_roles(user_id uuid,role public.app_role);
+CREATE TABLE public.whatsapp_conversations(phone text PRIMARY KEY,status text DEFAULT 'open',assigned_to uuid,department_id uuid,crm_transfer_pending boolean DEFAULT false,contact_name text,updated_at timestamptz);
+CREATE TABLE public.whatsapp_messages(phone text,wapi_message_id text,direction text,from_me boolean,raw jsonb,message_type text,body text,created_at timestamptz DEFAULT now());
+INSERT INTO public.departments VALUES
+ ('00000000-0000-0000-0000-000000000001','Comercial',true),('00000000-0000-0000-0000-000000000002','Suporte',true),('00000000-0000-0000-0000-000000000003','Assinaturas',true),('00000000-0000-0000-0000-000000000004','Parcerias',true);
+INSERT INTO public.profiles(user_id,department_id) SELECT id,id FROM public.departments;
+INSERT INTO public.user_roles SELECT id,'moderator' FROM public.departments;
+`);
+await db.exec(readFileSync(new URL("../supabase/migrations/20261228175000_lia_triage.sql", import.meta.url),"utf8"));
+const call=async(phone,id,secret="a".repeat(64))=>(await db.query("SELECT public.wa_lia_claim($1,$2,now(),$3) AS response",[phone,id,secret])).rows[0].response;
+const add=async(phone,id,body,type="text",verified=true)=>{
+ await db.query("INSERT INTO public.whatsapp_conversations(phone,contact_name) VALUES($1,'Ana Teste') ON CONFLICT DO NOTHING",[phone]);
+ await db.query("INSERT INTO public.whatsapp_messages(phone,wapi_message_id,direction,from_me,raw,message_type,body) VALUES($1,$2,'in',false,$3::jsonb,$4,$5)",[phone,id,JSON.stringify({_fbflix_verified_safe_reply:verified}),type,body]);
+};
+const routed=async phone=>(await db.query("SELECT d.name,c.crm_transfer_pending FROM public.whatsapp_conversations c LEFT JOIN public.departments d ON d.id=c.department_id WHERE phone=$1",[phone])).rows[0];
+await add("555555555001","off","qual o preço?");assert.equal(await call("555555555001","off"),null);
+await db.exec("UPDATE lia_private.settings SET enabled=true,activated_at=now()-interval '1 hour'");
+await add("555555555002","buy","Qual o preço do proxy?");assert.match(await call("555555555002","buy"),/Comercial/);assert.deepEqual(await routed("555555555002"),{name:"Comercial",crm_transfer_pending:true});assert.equal(await call("555555555002","buy"),null);
+await add("555555555003","safe","Minha assinatura Safe BM venceu");assert.match(await call("555555555003","safe"),/Assinaturas/);
+await add("555555555004","support","Não recebi meu pedido");assert.match(await call("555555555004","support"),/Suporte/);
+await add("555555555005","hello","Oi");assert.match(await call("555555555005","hello"),/Lia/);assert.equal((await routed("555555555005")).name,null);
+await db.query("SELECT public.wa_lia_result('hello','sent','reply-hello')");
+await db.query("INSERT INTO public.whatsapp_messages(phone,wapi_message_id,direction,from_me,raw,message_type,body) VALUES('555555555005','reply-hello','out',true,'{}','text','Lia')");
+await add("555555555005","next","Problema com login");assert.match(await call("555555555005","next"),/Suporte/);
+await add("555555555006","staff","Quero comprar");await db.exec("UPDATE public.whatsapp_conversations SET assigned_to='00000000-0000-0000-0000-000000000001' WHERE phone='555555555006'");assert.equal(await call("555555555006","staff"),null);
+await add("555555555007","bad","quero comprar");assert.equal(await call("555555555007","bad","b".repeat(64)),null);
+await add("555555555008","unverified","quero comprar","text",false);assert.equal(await call("555555555008","unverified"),null);
+await add("555555555009","audio",null,"audio");assert.match(await call("555555555009","audio"),/Suporte/);
+await add("555555555010","stop","stop");assert.equal(await call("555555555010","stop"),null);
+await add("555555555011","away","preciso de suporte");await db.exec("UPDATE public.test_away SET enabled=true");assert.equal(await call("555555555011","away"),null);await db.exec("UPDATE public.test_away SET enabled=false");
+await add("555555555012","notice","preciso de suporte");await db.exec("INSERT INTO public.wa_support_away_attempts VALUES('notice')");assert.equal(await call("555555555012","notice"),null);
+await add("555555555013","reseller","preciso de suporte");await db.exec("INSERT INTO public.profiles(phone,reseller_id) VALUES('555555555013','00000000-0000-0000-0000-000000000001')");assert.equal(await call("555555555013","reseller"),null);
+await add("555555555014","human","preço");await db.exec("INSERT INTO public.whatsapp_messages(phone,wapi_message_id,direction,from_me,raw,message_type,body) VALUES('555555555014','manual','out',true,'{}','text','Olá')");assert.equal(await call("555555555014","human"),null);
+assert.equal((await db.query("SELECT has_function_privilege('authenticated','public.wa_lia_claim(text,text,timestamptz,text)','EXECUTE') AS allowed")).rows[0].allowed,false);
+await db.close();console.log("PASS: Lia 17 synthetic cases, no external messages.");
