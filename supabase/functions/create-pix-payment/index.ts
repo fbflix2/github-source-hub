@@ -80,7 +80,12 @@ Deno.serve(async (req) => {
         .eq("id", order_id)
         .maybeSingle();
       if (orderOwnerError) throw orderOwnerError;
-      if (orderOwner?.reseller_id === BLACKPROXY_RESELLER_ID) {
+      if (!orderOwner || orderOwner.user_id !== userId) {
+        return new Response(JSON.stringify({ error: "Pedido não pertence ao usuário autenticado" }), {
+          status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (orderOwner.reseller_id === BLACKPROXY_RESELLER_ID) {
         if (orderOwner.user_id !== userId) {
           return new Response(JSON.stringify({ error: "Pedido não pertence ao usuário autenticado" }), {
             status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -139,6 +144,7 @@ Deno.serve(async (req) => {
         .from("orders")
         .update({ reseller_id: effectiveResellerId })
         .eq("id", order_id)
+        .eq("user_id", userId)
         .is("reseller_id", null);
     }
 
