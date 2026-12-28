@@ -13,6 +13,7 @@ import { useTeamPresenceTracker } from "@/hooks/useTeamPresence";
 import logoFbflix from "@/assets/logo-fbflix.webp";
 // Pages
 import Auth from "./pages/Auth";
+import SignupWhatsAppGate from "./components/SignupWhatsAppGate";
 import Index from "./pages/Index";
 import Loja from "./pages/Loja";
 import Checkout from "./pages/Checkout";
@@ -577,6 +578,7 @@ const App = () => {
             <Toaster />
             <Sonner />
             <BrowserRouter>
+              <SignupWhatsAppGate user={user} onLogout={handleLogout}>
               <CustomDomainRouter>
               <ResellerBrandingApplier />
               <ResellerClientGuard />
@@ -713,6 +715,7 @@ const App = () => {
               </CustomDomainRouter>
               <FloatingCart />
               <CookieConsent />
+              </SignupWhatsAppGate>
             </BrowserRouter>
           </TooltipProvider>
         </CartProvider>

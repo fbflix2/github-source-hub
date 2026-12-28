@@ -1,3 +1,4 @@
+import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const corsHeaders = {
@@ -242,6 +243,8 @@ Deno.serve(async (req) => {
     }
 
     const userId = userData.user.id;
+    const signupDenied = await signupWhatsAppGuard(userId, corsHeaders);
+    if (signupDenied) return signupDenied;
 
     const staffActions = ["list-products", "get-balance", "product-info", "buy-resource", "import-accounts"];
     if (staffActions.includes(action)) {

@@ -1,3 +1,4 @@
+import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
 const corsHeaders = {
@@ -56,7 +57,9 @@ Deno.serve(async (req) => {
       authHeader.replace('Bearer ', ''),
     )
     if (authError || !authData?.user?.id) return json({ error: 'Token inválido' }, 401)
-    const userId = authData.user.id
+    const userId = authData.user.id;
+    const signupDenied = await signupWhatsAppGuard(userId, corsHeaders);
+    if (signupDenied) return signupDenied;
 
     const admin = createClient(
       Deno.env.get('SUPABASE_URL')!,
