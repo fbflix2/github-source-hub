@@ -26,18 +26,16 @@ const formatCurrency = (value: number) =>
    "all": "Todo período" 
  };
 
+// Brasília calendar days; today's date is inclusive; 7 days = today + prior 6.
  function getPeriodDate(period: Period): string | null {
    if (period === "all") return null;
-   const d = new Date();
-   if (period === "today") {
-     d.setHours(0, 0, 0, 0);
-   } else {
-     const days = period === "7d" ? 7 : period === "30d" ? 30 : 90;
-     d.setDate(d.getDate() - days);
-     d.setHours(0, 0, 0, 0);
-   }
-   return d.toISOString();
+   const today = new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
+   const part=(k:string)=>Number(today.find(p=>p.type===k)?.value);
+   const offset=period==="today"?0:period==="7d"?6:period==="30d"?29:89;
+   const date=new Date(Date.UTC(part("year"),part("month")-1,part("day")-offset));
+   return date.toISOString().slice(0,10);
  }
+ const brasiliaDay=(value:string)=>new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(value));
 
 export default function ProxyFbflixProxyTab() {
   const {role} = useAdminAuth();
@@ -59,18 +57,20 @@ export default function ProxyFbflixProxyTab() {
   const supplierWarning = planData?.warning || allProxiesData?.warning || "Fornecedor de proxies temporariamente instável.";
 
   // Fetch all proxyfbflix subscriptions (sold to clients)
-  const { data: wsSubs } = useQuery({
+  const { data: wsSubs, refetch: refetchSubs, isError: subsFailed } = useQuery({
     queryKey: ["proxyfbflix-revenue-subs"],
     queryFn: async () => {
       let all: any[] = [];
       let from = 0;
       const ps = 1000;
       while (true) {
-        const { data } = await supabase
+        const { data, error } = await supabase
           .from("subscriptions")
           .select("id, name, status, end_date, start_date, raw_data, created_at, product_id, user_id")
           .in("type", ["proxyfbflix", "webshare"])
+          .order("id",{ascending:true})
           .range(from, from + ps - 1);
+        if(error) throw new Error("Não foi possível consultar assinaturas");
         if (!data?.length) break;
         all = [...all, ...data];
         if (data.length < ps) break;
@@ -136,11 +136,23 @@ export default function ProxyFbflixProxyTab() {
     return map;
   }, [wsProfiles]);
 
+  const reportQuery = useQuery({
+    queryKey: ["proxyfbflix-paid-report", period],
+    queryFn: async () => {
+      const {data,error}=await (supabase as any).rpc("admin_proxyfbflix_sales_report",{p_period:period});
+      if(error || !data) throw new Error("Não foi possível confirmar as vendas do período");
+      return data as {revenue:number,new_units:number,sale_orders:number,renewal_units:number,renewal_orders:number,unverified_orders:number,unverified_revenue:number,br_units:number,us_units:number,daily:Array<{date:string,receita:number,vendas:number,renovacoes:number}>,products:Array<{name:string,qty:number,revenue:number}>};
+    },
+    enabled:canViewFinance,staleTime:30_000,refetchOnWindowFocus:true,
+  });
+  const report=reportQuery.data;
+  const reportReady=canViewFinance && !!report && !reportQuery.isError;
+  const reportPlaceholder=reportQuery.isError?"Indisponível":"Carregando…";
+
    // Country breakdown from products tags/names
    const countryBreakdown = useMemo(() => {
      if (!wsSubs || !wsProducts) return { br: { sold: 0, active: 0 }, us: { sold: 0, active: 0 } };
      const now = new Date();
-     const since = getPeriodDate(period);
      const productCountryMap = new Map<string, "BR" | "US">();
      wsProducts.forEach(p => {
        const tags = (p.tags || []).join(" ").toLowerCase();
@@ -153,17 +165,13 @@ export default function ProxyFbflixProxyTab() {
        const country = (s.product_id && productCountryMap.get(s.product_id)) || "BR";
        const bucket = country === "US" ? result.us : result.br;
        
-       // Only count for "sold" if within period
-       if (!since || s.created_at >= since) {
-         bucket.sold++;
-       }
-       
-       if (s.status === "active" && (!s.end_date || new Date(s.end_date) >= now)) {
+       if (["active","expiring"].includes(s.status) && s.raw_data?.security_hold!==true && s.raw_data?.security_hold!=="true" && (!s.end_date || new Date(s.end_date) >= now)) {
          bucket.active++;
        }
      });
+     result.br.sold=Number(report?.br_units||0); result.us.sold=Number(report?.us_units||0);
      return result;
-   }, [wsSubs, wsProducts, period]);
+   }, [wsSubs, wsProducts, report]);
 
   // Compute sold proxy IDs to filter available list
   const soldProxyIds = useMemo(() => {
@@ -213,67 +221,20 @@ export default function ProxyFbflixProxyTab() {
     refetchOnWindowFocus: false,
   });
 
-   const financials = useMemo(() => {
-     if (!wsSubs || !wsProducts) return { 
-       totalRevenue: 0, 
-       totalCost: 0, 
-       totalProfit: 0, 
-       activeCount: 0, 
-       totalCount: 0, 
-       filteredCount: 0,
-       subsWithPrices: [] as any[] 
-     };
- 
-     const now = new Date();
-     const since = getPeriodDate(period);
- 
-     // Filter subscriptions by period (based on created_at)
-     const filteredSubs = wsSubs.filter(s => {
-       if (!since) return true;
-       return s.created_at >= since;
-     });
- 
-     const activeSubs = wsSubs.filter(s => {
-       if (s.status !== "active") return false;
-       if (!s.end_date) return true;
-       return new Date(s.end_date) >= now;
-     });
-
-    // Product price map
-    const productPriceMap = new Map<string, number>();
-    wsProducts.forEach(p => productPriceMap.set(p.id, p.price));
-
-    // Monthly cost per proxy from proxyfbflix plan
-    const monthlyPlanCost = plan?.monthly_price || 0;
-    const totalPlanProxies = plan?.proxy_count || totalProxies || 1;
-    const rate = usdToBrl || 5.5;
-    const costPerProxyBRL = totalPlanProxies > 0 ? (monthlyPlanCost / totalPlanProxies) * rate : 0;
-
-    let totalRevenue = 0;
-    let totalCost = 0;
-
-    const subsWithPrices = filteredSubs.map(sub => {
-      const salePrice = sub.product_id && productPriceMap.has(sub.product_id)
-        ? productPriceMap.get(sub.product_id)!
-        : 0;
-      
-      // Count all active subs globally for "activeCount" but use filtered for revenue/cost
-      totalRevenue += salePrice;
-      totalCost += costPerProxyBRL;
-      
-      return { ...sub, price: salePrice, unitCost: costPerProxyBRL };
-    });
-
-    return {
-      totalRevenue,
-      totalCost,
-      totalProfit: totalRevenue - totalCost,
-      activeCount: activeSubs.length,
-      totalCount: wsSubs.length,
-      filteredCount: filteredSubs.length,
-      subsWithPrices,
-    };
-  }, [wsSubs, wsProducts, plan, totalProxies, usdToBrl, period]);
+  const financials = useMemo(() => {
+    const now=new Date(),since=getPeriodDate(period),today=brasiliaDay(now.toISOString());
+    const all=wsSubs||[];
+    const created=all.filter(row=>row.created_at&&(!since||brasiliaDay(row.created_at)>=since)&&brasiliaDay(row.created_at)<=today);
+    const active=all.filter(row=>["active","expiring"].includes(row.status)&&row.raw_data?.security_hold!==true&&row.raw_data?.security_hold!=="true"&&(!row.end_date||new Date(row.end_date)>=now));
+    const monthlyPlanCost=Number(plan?.monthly_price||0),totalPlanProxies=Number(plan?.proxy_count||totalProxies||0);
+    const costKnown=monthlyPlanCost>0&&totalPlanProxies>0;
+    const unitCost=costKnown?(monthlyPlanCost/totalPlanProxies)*(usdToBrl||5.5):0;
+    const totalRevenue=Number(report?.revenue||0);
+    const filteredCount=Number(report?.new_units||0),renewals=Number(report?.renewal_units||0);
+    // This is allocation of current plan cost per paid unit, not historical supplier invoices or net profit.
+    const totalCost=unitCost*(filteredCount+renewals);
+    return {totalRevenue,totalCost,totalProfit:totalRevenue-totalCost,activeCount:active.length,totalCount:all.length,filteredCount,renewals,unitCost,costKnown,legacyCreated:created.length,legacyUnlinked:created.filter(row=>!row.raw_data?.order_id).length};
+  },[wsSubs,period,report,plan,totalProxies,usdToBrl]);
 
   const copyProxy = (proxy: any) => {
     const str = `${proxy.proxy_address}:${proxy.port}:${proxy.username}:${proxy.password}`;
@@ -300,7 +261,7 @@ export default function ProxyFbflixProxyTab() {
             ))}
           </SelectContent>
         </Select>
-        <Button variant="outline" size="sm" onClick={() => { refetchPlan(); refetchProxies(); }} disabled={isLoading}>
+        <Button variant="outline" size="sm" onClick={() => { refetchPlan(); refetchSubs(); if(canViewFinance)reportQuery.refetch(); refetchProxies(); }} disabled={isLoading}>
           <RefreshCw className={`size-4 mr-2 ${isLoading ? "animate-spin" : ""}`} />Atualizar
         </Button>
       </div>
@@ -396,6 +357,13 @@ export default function ProxyFbflixProxyTab() {
 
 
       {/* Financial Overview */}
+      {canViewFinance && (
+        <div className="rounded-lg border border-border/40 bg-card/60 p-3 text-xs text-muted-foreground">
+          Período em horário de Brasília: hoje; 7/30/90 dias corridos, incluindo hoje. Receita é o valor atribuído aos itens de proxy com pagamento registrado ou débito de carteira conciliado; não é nova entrada de PIX. Cancelados, abandonados, cortesias e valores sem comprovação não entram.
+          {reportReady && <span> {report.sale_orders} pedidos de venda, {report.renewal_orders} de renovação; {report.unverified_orders} pedidos concluídos sem comprovação ({formatCurrency(Number(report.unverified_revenue))}) excluídos. {!subsFailed&&`${financials.legacyCreated} assinaturas cadastradas no período, sendo ${financials.legacyUnlinked} sem vínculo direto com pedido; cadastro não é venda.`}</span>}
+          {reportQuery.isError && <span className="text-destructive"> A consulta financeira falhou, não são exibidos zeros como se fossem reais.</span>}
+        </div>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
         {canViewFinance && (<Card className="border-border/40 bg-card/60 backdrop-blur-sm">
           <CardContent className="p-4 flex items-center gap-3">
@@ -403,8 +371,8 @@ export default function ProxyFbflixProxyTab() {
               <TrendingUp className="size-5 text-green-500" />
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Receita Proxy</p>
-              <p className="text-xl font-bold text-foreground">{formatCurrency(financials.totalRevenue)}</p>
+              <p className="text-xs text-muted-foreground">Receita confirmada</p>
+              <p className="text-xl font-bold text-foreground">{reportReady?formatCurrency(financials.totalRevenue):reportPlaceholder}</p>
             </div>
           </CardContent>
         </Card>)}
@@ -415,11 +383,11 @@ export default function ProxyFbflixProxyTab() {
               <TrendingDown className="size-5 text-red-500" />
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Custo Real</p>
-              <p className="text-xl font-bold text-foreground">{formatCurrency(financials.totalCost)}</p>
+              <p className="text-xs text-muted-foreground">Custo estimado</p>
+              <p className="text-xl font-bold text-foreground">{reportReady&&financials.costKnown?formatCurrency(financials.totalCost):"—"}</p>
               {plan?.monthly_price != null && (
                 <p className="text-[10px] text-muted-foreground">
-                  Plano: ${plan.monthly_price.toFixed(2)}/mês (≈ {formatCurrency(plan.monthly_price * 5.5)})
+                  Plano: ${plan.monthly_price.toFixed(2)}/mês (≈ {formatCurrency(plan.monthly_price * (usdToBrl||5.5))})
                 </p>
               )}
             </div>
@@ -432,11 +400,11 @@ export default function ProxyFbflixProxyTab() {
               <DollarSign className={`size-5 ${financials.totalProfit > 0 ? "text-green-500" : "text-destructive"}`} />
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Lucro Líquido</p>
+              <p className="text-xs text-muted-foreground">Margem estimada</p>
               <p className={`text-xl font-bold ${financials.totalProfit > 0 ? "text-green-500" : "text-destructive"}`}>
-                {formatCurrency(financials.totalProfit)}
+                {reportReady&&financials.costKnown?formatCurrency(financials.totalProfit):"—"}
               </p>
-              {financials.totalRevenue > 0 && (
+              {reportReady && financials.costKnown && financials.totalRevenue > 0 && (
                 <p className="text-[10px] text-muted-foreground">
                   Margem: {((financials.totalProfit / financials.totalRevenue) * 100).toFixed(1)}%
                 </p>
@@ -453,11 +421,11 @@ export default function ProxyFbflixProxyTab() {
              <div>
                <p className="text-xs text-muted-foreground">Novas Vendas</p>
                <p className="text-xl font-bold text-foreground">
-                 {financials.filteredCount}
-                 <span className="text-[10px] text-muted-foreground font-normal ml-1">vendas</span>
+                 {reportReady?financials.filteredCount:canViewFinance?reportPlaceholder:"—"}
+                 <span className="text-[10px] text-muted-foreground font-normal ml-1">unidades</span>
                </p>
                <p className="text-[10px] text-muted-foreground">
-                 {financials.activeCount} proxies ativos no total
+                 {reportReady?financials.renewals+" renovações • ":""}{financials.activeCount} proxies ativos no total
                </p>
              </div>
            </CardContent>
@@ -469,9 +437,9 @@ export default function ProxyFbflixProxyTab() {
               <Repeat className="size-5 text-orange-500" />
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Trocas Realizadas</p>
+              <p className="text-xs text-muted-foreground">Trocas históricas</p>
               <p className="text-xl font-bold text-foreground">{exchangeCount}</p>
-              <p className="text-[10px] text-muted-foreground">Total de substituições</p>
+              <p className="text-[10px] text-muted-foreground">Total histórico (sem filtro)</p>
             </div>
           </CardContent>
         </Card>
@@ -489,7 +457,7 @@ export default function ProxyFbflixProxyTab() {
                   <Server className={`size-5 ${isLow ? "text-amber-500" : "text-cyan-500"}`} />
                 </div>
                 <div>
-                  <p className="text-xs text-muted-foreground">Disponíveis</p>
+                  <p className="text-xs text-muted-foreground">Disponíveis (estimativa)</p>
                   <p className={`text-xl font-bold ${isLow ? "text-amber-500" : "text-foreground"}`}>
                     {available}
                     <span className="text-sm text-muted-foreground font-normal ml-1">/ {totalPlan}</span>
@@ -505,7 +473,7 @@ export default function ProxyFbflixProxyTab() {
       </div>
 
       {/* Country Breakdown */}
-      {(countryBreakdown.br.sold > 0 || countryBreakdown.us.sold > 0) && (
+      {(countryBreakdown.br.active > 0 || countryBreakdown.us.active > 0 || countryBreakdown.br.sold > 0 || countryBreakdown.us.sold > 0) && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Card className="border-border/40 bg-card/60 backdrop-blur-sm">
             <CardContent className="p-4">
@@ -515,12 +483,12 @@ export default function ProxyFbflixProxyTab() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <p className="text-xs text-muted-foreground">Vendidos (ativos)</p>
+                  <p className="text-xs text-muted-foreground">Ativos atualmente</p>
                   <p className="text-xl font-bold text-foreground">{countryBreakdown.br.active}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-muted-foreground">Total vendas</p>
-                  <p className="text-xl font-bold text-muted-foreground">{countryBreakdown.br.sold}</p>
+                  <p className="text-xs text-muted-foreground">Novas vendas confirmadas</p>
+                  <p className="text-xl font-bold text-muted-foreground">{reportReady?countryBreakdown.br.sold:"—"}</p>
                 </div>
               </div>
             </CardContent>
@@ -533,12 +501,12 @@ export default function ProxyFbflixProxyTab() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <p className="text-xs text-muted-foreground">Vendidos (ativos)</p>
+                  <p className="text-xs text-muted-foreground">Ativos atualmente</p>
                   <p className="text-xl font-bold text-foreground">{countryBreakdown.us.active}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-muted-foreground">Total vendas</p>
-                  <p className="text-xl font-bold text-muted-foreground">{countryBreakdown.us.sold}</p>
+                  <p className="text-xs text-muted-foreground">Novas vendas confirmadas</p>
+                  <p className="text-xl font-bold text-muted-foreground">{reportReady?countryBreakdown.us.sold:"—"}</p>
                 </div>
               </div>
             </CardContent>
@@ -548,31 +516,16 @@ export default function ProxyFbflixProxyTab() {
 
       {/* Sales Chart */}
       {canViewFinance && (() => {
-        const since = getPeriodDate(period);
-        const dailyMap = new Map<string, { receita: number; vendas: number }>();
-        for (const sub of financials.subsWithPrices) {
-          const createdAt = sub.created_at;
-          if (!createdAt) continue;
-          if (since && createdAt < since) continue;
-          const day = createdAt.substring(0, 10);
-          const existing = dailyMap.get(day) || { receita: 0, vendas: 0 };
-          existing.receita += sub.price;
-          existing.vendas += 1;
-          dailyMap.set(day, existing);
-        }
-        const chartData = Array.from(dailyMap.entries())
-          .map(([date, val]) => ({ date, receita: val.receita, vendas: val.vendas }))
-          .sort((a, b) => a.date.localeCompare(b.date));
-
+        const chartData=reportReady?(report?.daily||[]):[];
         return (
           <Card className="border-border/40 bg-card/60 backdrop-blur-sm overflow-hidden">
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold text-foreground">Evolução de Vendas proxy Fbflix</CardTitle>
+              <CardTitle className="text-sm font-semibold text-foreground">Receita confirmada por dia (Brasília)</CardTitle>
             </CardHeader>
             <CardContent className="pt-0">
               {!chartData.length ? (
                 <div className="h-[200px] flex items-center justify-center text-muted-foreground text-sm">
-                  Sem dados de vendas no período
+                  {reportReady?"Sem vendas confirmadas no período":reportPlaceholder}
                 </div>
               ) : (
                 <ResponsiveContainer width="100%" height={200}>
@@ -643,31 +596,17 @@ export default function ProxyFbflixProxyTab() {
                   <TableHead>Produto</TableHead>
                   <TableHead className="text-right">Qtd.</TableHead>
                   <TableHead className="text-right">Receita</TableHead>
-                  <TableHead className="text-right">Custo</TableHead>
-                  <TableHead className="text-right">Lucro</TableHead>
+                  <TableHead className="text-right">Custo est.</TableHead>
+                  <TableHead className="text-right">Margem est.</TableHead>
                   <TableHead className="text-right">Margem</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {(() => {
-                  const productMap = new Map<string, { id: string; name: string; price: number }>();
-                  (wsProducts || []).forEach(p => productMap.set(p.id, p));
-
-                  const breakdown = new Map<string, { name: string; qty: number; revenue: number; cost: number }>();
-                  for (const sub of financials.subsWithPrices) {
-                    const product = sub.product_id ? productMap.get(sub.product_id) : null;
-                    const productName = product?.name || "Proxy ProxyFbflix";
-                    const existing = breakdown.get(productName) || { name: productName, qty: 0, revenue: 0, cost: 0 };
-                    existing.qty += 1;
-                    existing.revenue += sub.price;
-                    existing.cost += sub.unitCost;
-                    breakdown.set(productName, existing);
-                  }
-                  const items = Array.from(breakdown.values()).sort((a, b) => b.revenue - a.revenue);
-
+                  const items=(reportReady?report?.products||[]:[]).map(item=>({name:item.name,qty:Number(item.qty),revenue:Number(item.revenue),cost:Number(item.qty)*financials.unitCost}));
                   if (!items.length) {
                     return (
-                      <TableRow><TableCell colSpan={6} className="text-center text-muted-foreground py-8">Nenhuma venda ProxyFbflix ativa</TableCell></TableRow>
+                      <TableRow><TableCell colSpan={6} className="text-center text-muted-foreground py-8">{reportReady?"Nenhuma venda confirmada no período":reportPlaceholder}</TableCell></TableRow>
                     );
                   }
 
@@ -679,15 +618,15 @@ export default function ProxyFbflixProxyTab() {
                         <TableCell className="font-medium text-foreground text-sm">{item.name}</TableCell>
                         <TableCell className="text-right font-mono text-sm">{item.qty}</TableCell>
                         <TableCell className="text-right font-mono text-sm text-foreground">{formatCurrency(item.revenue)}</TableCell>
-                        <TableCell className="text-right font-mono text-sm text-muted-foreground">{formatCurrency(item.cost)}</TableCell>
+                        <TableCell className="text-right font-mono text-sm text-muted-foreground">{financials.costKnown?formatCurrency(item.cost):"—"}</TableCell>
                         <TableCell className="text-right">
                           <span className={`font-mono text-sm font-medium ${profit > 0 ? "text-green-500" : "text-destructive"}`}>
-                            {formatCurrency(profit)}
+                            {financials.costKnown?formatCurrency(profit):"—"}
                           </span>
                         </TableCell>
                         <TableCell className="text-right">
                           <Badge variant={profit > 0 ? "default" : "destructive"} className="font-mono text-xs">
-                            {margin.toFixed(0)}%
+                            {financials.costKnown?`${margin.toFixed(0)}%`:"—"}
                           </Badge>
                         </TableCell>
                       </TableRow>
@@ -733,7 +672,7 @@ export default function ProxyFbflixProxyTab() {
                   (wsProducts || []).forEach(p => productMap.set(p.id, p.name));
 
                   const activeSubs = (wsSubs || []).filter(s => {
-                    if (s.status !== "active") return false;
+                    if (!["active","expiring"].includes(s.status)||s.raw_data?.security_hold===true||s.raw_data?.security_hold==="true") return false;
                     if (!s.end_date) return true;
                     return new Date(s.end_date) >= new Date();
                   });
@@ -753,7 +692,7 @@ export default function ProxyFbflixProxyTab() {
                     const clientName = profileMap.get(sub.user_id) || "—";
                     const proxyIp = raw.proxy_address || "—";
                     const proxyPort = raw.port || "—";
-                    const proxyId = raw.proxyfbflix_proxy_id || "—";
+                    const proxyId = raw.fbflix_proxy_id || raw.proxyfbflix_proxy_id || "—";
                     const productName = sub.product_id ? (productMap.get(sub.product_id) || "Proxy ProxyFbflix") : "Proxy ProxyFbflix";
 
                     return (
@@ -770,10 +709,10 @@ export default function ProxyFbflixProxyTab() {
                           <Badge className="text-xs bg-green-600 hover:bg-green-700 text-white border-0">Ativo</Badge>
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">
-                          {sub.start_date ? new Date(sub.start_date).toLocaleDateString("pt-BR") : "—"}
+                          {sub.start_date ? new Date(sub.start_date).toLocaleDateString("pt-BR",{timeZone:"America/Sao_Paulo"}) : "—"}
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">
-                          {sub.end_date ? new Date(sub.end_date).toLocaleDateString("pt-BR") : "—"}
+                          {sub.end_date ? new Date(sub.end_date).toLocaleDateString("pt-BR",{timeZone:"America/Sao_Paulo"}) : "—"}
                         </TableCell>
                       </TableRow>
                     );
