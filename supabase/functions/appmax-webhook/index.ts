@@ -75,9 +75,10 @@ Deno.serve(async (req) => {
       })
     }
 
-    // Optional shared-secret validation (set APPMAX_WEBHOOK_SECRET to enable)
-    const expectedSecret = Deno.env.get('APPMAX_WEBHOOK_SECRET')
-    if (expectedSecret) {
+    // Financial webhook must fail closed when its shared secret is missing.
+    const expectedSecret = Deno.env.get('APPMAX_WEBHOOK_SECRET')?.trim()
+    if (!expectedSecret) return new Response('verification unavailable', { status: 503, headers: corsHeaders })
+    {
       const url = new URL(req.url)
       const provided =
         req.headers.get('x-appmax-token') ||
@@ -105,11 +106,11 @@ Deno.serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
     )
 
-    // Always keep an audit trail of raw events
+    // Store only routing identifiers; webhook payload can contain authentication and personal data.
     await admin.from('webhook_logs').insert({
       source: 'appmax',
       event,
-      payload,
+      payload: { payment_ref: paymentRef, provider_order_id: appmaxOrderId },
     }).then(() => {}, () => {})
 
     if (!paymentRef) {
@@ -120,7 +121,7 @@ Deno.serve(async (req) => {
 
     const { data: payment } = await admin
       .from('payments')
-      .select('id, order_id, status, metadata')
+      .select('id, order_id, user_id, amount, status, gateway, gateway_reference')
       .eq('id', paymentRef)
       .maybeSingle()
 
@@ -139,24 +140,32 @@ Deno.serve(async (req) => {
       })
     }
 
-    await admin.from('payments').update({
-      status: isApproved ? 'completed' : 'failed',
-      gateway_reference: appmaxOrderId || undefined,
-      metadata: {
-        ...(payment.metadata && typeof payment.metadata === 'object' ? payment.metadata : {}),
-        gateway: 'appmax',
-        appmax_event: event,
-        appmax_order_id: appmaxOrderId,
-      },
-    }).eq('id', payment.id)
-
-    if (isApproved && payment.order_id) {
-      const fulfilled = await fulfillMissingStockItems(admin, payment.order_id)
-      console.log(`[appmax-webhook] fulfilled ${fulfilled} item(s) for order ${payment.order_id}`)
+    // The Appmax checkout server records successful payment only after the gateway responds.
+    // An event alone must never create approval, especially for a different gateway.
+    if (payment.gateway !== 'appmax' || !appmaxOrderId ||
+        String(payment.gateway_reference || '') !== appmaxOrderId) {
+      return new Response('payment reference not verified', { status: 409, headers: corsHeaders })
     }
-
-    if (isFailed && payment.order_id) {
-      await admin.from('orders').update({ status: 'payment_failed' }).eq('id', payment.order_id)
+    if (isApproved) {
+      if (payment.status !== 'completed') {
+        return new Response('payment reconciliation required', { status: 409, headers: corsHeaders })
+      }
+      if (payment.order_id) {
+        const { data: order, error } = await admin.from('orders')
+          .select('id,user_id,total,status').eq('id', payment.order_id).maybeSingle()
+        if (error || !order || order.user_id !== payment.user_id ||
+            !Number.isFinite(Number(payment.amount)) || Number(payment.amount) <= 0 ||
+            Math.round(Number(order.total)*100) !== Math.round(Number(payment.amount)*100) ||
+            ['cancelled', 'refunded'].includes(String(order.status))) {
+          return new Response('order reconciliation required', { status: 409, headers: corsHeaders })
+        }
+        const fulfilled = await fulfillMissingStockItems(admin, payment.order_id)
+        console.log(`[appmax-webhook] fulfilled ${fulfilled} item(s) for verified order`)
+      }
+    } else {
+      // Never overwrite a completed payment from a failure/refund notification alone.
+      // Reconcile the actual provider transaction before a state reversal.
+      return new Response('payment reconciliation required', { status: 409, headers: corsHeaders })
     }
 
     return new Response(JSON.stringify({ received: true, matched: true, status: isApproved ? 'approved' : 'failed' }), {
