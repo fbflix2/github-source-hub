@@ -1387,6 +1387,31 @@ export default function Checkout() {
         }
       }
 
+      // Keep local proxy unit prices consistent with server-managed account pricing.
+      // The database independently validates these numbers again before settlement.
+      if (!isResellerCheckout) {
+        const { data: pricingProfile } = await supabase.from("profiles")
+          .select("proxy_fixed_price,proxy_price_multiplier").eq("user_id", user.id).maybeSingle();
+        const multiplier = Number(pricingProfile?.proxy_price_multiplier) || 1;
+        const fixed = pricingProfile?.proxy_fixed_price;
+        const { data: draftItems } = await supabase.from("order_items")
+          .select("id,product_id").eq("order_id", orderId);
+        for (const item of draftItems || []) {
+          if (!item.product_id) continue;
+          const { data: catalogItem } = await supabase.from("products")
+            .select("price,icon_type,external_id").eq("id", item.product_id).maybeSingle();
+          if (catalogItem?.icon_type !== 'proxy' || catalogItem.external_id) continue;
+          const price = Math.round(Number(fixed ?? (Number(catalogItem.price) * multiplier)) * 100) / 100;
+          const { error: priceError } = await supabase.from("order_items").update({ price }).eq("id", item.id);
+          if (priceError) throw priceError;
+        }
+      }
+
+      // SafeBM uses its own separately authorized checkout and cannot be added to a generic cart.
+      if (!isSafeBMCheckout && (extraCartItems.some(ci => ci.productId === 'e5118c63-ed52-4f4e-8983-f44c1ba0d17b') || selectedBumps.includes('e5118c63-ed52-4f4e-8983-f44c1ba0d17b'))) {
+        toast.error('Finalize o SafeBM separadamente, sem outros produtos.');
+        return;
+      }
       // Add bump order items if any (before totals are recomputed)
       const extraItems: any[] = [];
       if (!isResellerCheckout) {
@@ -1418,14 +1443,15 @@ export default function Checkout() {
             (s: number, it: any) => s + Number(it.price || 0) * Number(it.quantity || 1),
             0
           );
-          chargeTotal = Math.max(0, chargeSubtotal - discount);
+          chargeSubtotal = Math.round(chargeSubtotal * 100) / 100;
+          chargeTotal = Math.max(0, Math.round((chargeSubtotal - discount) * 100) / 100);
         }
       }
 
       // Update draft order with final values (bumps, coupon, payment method, totals)
       const updateData: any = {
         subtotal: chargeSubtotal,
-        discount,
+        discount: Math.round(discount * 100) / 100,
         total: chargeTotal,
         payment_method: paymentMethod,
         coupon_code: couponApplied ? coupon.trim().toUpperCase() : null,
@@ -1483,7 +1509,8 @@ export default function Checkout() {
         
         if (isProxyFbflixProduct) {
           updateData.status = "processing";
-          await supabase.from("orders").update(updateData).eq("id", orderId);
+          const { error: draftUpdateError } = await supabase.from("orders").update(updateData).eq("id", orderId);
+          if (draftUpdateError) throw draftUpdateError;
 
           const wsAction = isRotatingProxy ? "purchase-rotating-proxy" : "purchase-proxy-with-balance";
           toast.info(isRotatingProxy ? "Ativando proxy rotativo..." : "Ativando seu proxy...");
@@ -1503,11 +1530,6 @@ export default function Checkout() {
             toast.error(wsResult?.error || "Erro ao ativar proxy. Contate o suporte.");
             navigate("/orders");
             return;
-          }
-
-          if (couponApplied && coupon.trim()) {
-            const { data: cpn } = await supabase.from("coupons").select("used_count").eq("code", coupon.trim().toUpperCase()).single();
-            if (cpn) await supabase.from("coupons").update({ used_count: cpn.used_count + 1 }).eq("code", coupon.trim().toUpperCase());
           }
 
           toast.success(isRotatingProxy ? "Proxy rotativo ativado!" : "Proxy ativado com sucesso!");
@@ -1547,7 +1569,8 @@ export default function Checkout() {
           }
           // Update order with payment info but DON'T complete or debit - server does it all
           updateData.status = "processing";
-          await supabase.from("orders").update(updateData).eq("id", orderId);
+          const { error: draftUpdateError } = await supabase.from("orders").update(updateData).eq("id", orderId);
+          if (draftUpdateError) throw draftUpdateError;
 
           toast.info("Ativando seu proxy...");
           let proxyResult: any;
@@ -1572,11 +1595,6 @@ export default function Checkout() {
             return;
           }
 
-          if (couponApplied && coupon.trim()) {
-            const { data: cpn } = await supabase.from("coupons").select("used_count").eq("code", coupon.trim().toUpperCase()).single();
-            if (cpn) await supabase.from("coupons").update({ used_count: cpn.used_count + 1 }).eq("code", coupon.trim().toUpperCase());
-          }
-
           sessionStorage.removeItem("proxy_purchase");
           toast.success("Proxy ativado com sucesso!");
           queryClient.invalidateQueries({ queryKey: ["proxybr-subscriptions"] });
@@ -1584,10 +1602,12 @@ export default function Checkout() {
           return;
         }
 
-        // Normal (non-proxy) balance flow
-        updateData.status = "completed";
+        // First save an unpaid draft. The server checks prices and debits atomically before any delivery.
+        updateData.status = "processing";
         const { error: updateError } = await supabase.from("orders").update(updateData).eq("id", orderId);
         if (updateError) throw updateError;
+        const { data: walletReceipt, error: walletError } = await (supabase as any).rpc('checkout_wallet_order', { p_order: orderId });
+        if (walletError || !walletReceipt?.success) throw new Error(walletError?.message || 'Não foi possível confirmar o pagamento no saldo.');
 
         // Get all order items for fulfillment
         const { data: createdOrderItems } = await supabase.from("order_items").select("id, product_id, delivery_data").eq("order_id", orderId);
@@ -1610,36 +1630,6 @@ export default function Checkout() {
 
             const deliveryData = oi.delivery_data && typeof oi.delivery_data === "object" ? oi.delivery_data as Record<string, unknown> : null;
             if (deliveryData?.bmLinks || deliveryData?.linkPerfil || deliveryData?.idPerfil || deliveryData?.type) continue;
-
-            // ========== SAFE BM AUTO-ACTIVATION (saldo) ==========
-            if (oi.product_id === "e5118c63-ed52-4f4e-8983-f44c1ba0d17b") {
-              try {
-                const { data: itemFull } = await supabase.from("order_items").select("quantity, price").eq("id", oi.id).single();
-                const itemQty = itemFull?.quantity || 1;
-                const itemPrice = itemFull?.price || 9.99;
-                for (let i = 0; i < itemQty; i++) {
-                  const { count: existingCount } = await supabase
-                    .from("safe_bm_vaults").select("id", { count: "exact", head: true })
-                    .eq("user_id", user.id).eq("status", "active");
-                  await supabase.from("safe_bm_vaults" as any).insert({
-                    user_id: user.id,
-                    client_name: profile.full_name || "Cliente",
-                    bm_name: `BM ${(existingCount || 0) + 1}`,
-                    bm_link: "https://business.facebook.com",
-                    status: "active",
-                    subscription_price: itemPrice,
-                    protection_start: new Date().toISOString(),
-                  });
-                }
-                await supabase.from("order_items").update({
-                  delivery_data: { type: "safe_bm", fulfilled: true, count: itemQty } as any,
-                }).eq("id", oi.id);
-              } catch (e) {
-                console.error("[Checkout] SafeBM saldo error:", e);
-                fulfillmentFailed = true;
-              }
-              continue;
-            }
 
             const { data: result, error: rpcError } = await supabase.rpc("fulfill_order_item", {
               p_order_item_id: oi.id,
@@ -1666,15 +1656,6 @@ export default function Checkout() {
                     console.error("Erro na transferência Lauth:", lauthError);
                   } else {
                     console.log("Transferência Lauth concluída:", lauthData);
-                    if (lauthData?.success) {
-                      // Update delivery_data locally and in DB
-                      const updatedDD = {
-                        ...stockData,
-                        lauthDeliveredAt: new Date().toISOString(),
-                        lauthRecipientEmail: lauthEmail
-                      };
-                      await supabase.from("order_items").update({ delivery_data: updatedDD }).eq("id", oi.id);
-                    }
                   }
                 } catch (err) {
                   console.error("Falha ao invocar lauth-transfer:", err);
@@ -1686,7 +1667,7 @@ export default function Checkout() {
 
         // If fulfillment failed, mark order appropriately so admin can fix
         if (fulfillmentFailed) {
-          await supabase.from("orders").update({ status: "pending_fulfillment" }).eq("id", orderId);
+          await (supabase as any).rpc('mark_wallet_delivery_pending', { p_order: orderId });
           toast.error("Pedido criado mas houve um problema na entrega. Nossa equipe será notificada.");
           // Still debit balance since payment was made - admin will resolve fulfillment
         }
@@ -1718,7 +1699,7 @@ export default function Checkout() {
         }
 
         if (proxyProvisionFailed) {
-          await supabase.from("orders").update({ status: "pending_fulfillment" }).eq("id", orderId);
+          await (supabase as any).rpc('mark_wallet_delivery_pending', { p_order: orderId });
           toast.error("Pagamento confirmado, mas o proxy não pôde ser ativado agora. Nossa equipe foi notificada.");
           await supabase.from("notifications").insert({
             title: "Proxy pago sem ativação",
@@ -1726,49 +1707,6 @@ export default function Checkout() {
             type: "order",
             global: true,
           });
-        }
-
-        // ========== SAFE BM RENEWAL AUTO-ACTIVATION (saldo) ==========
-        try {
-          const pendingRenewalsStr = sessionStorage.getItem("pending_safe_bm_renewals");
-          if (pendingRenewalsStr) {
-            const renewalIds = JSON.parse(pendingRenewalsStr);
-            if (Array.isArray(renewalIds) && renewalIds.length > 0) {
-              const { data: renewals } = await supabase
-                .from("safe_bm_renewals")
-                .select("id, vault_id")
-                .in("id", renewalIds);
-              const vaultIds = Array.from(new Set((renewals || []).map((r: any) => r.vault_id).filter(Boolean)));
-              await supabase
-                .from("safe_bm_renewals")
-                .update({ status: "verified", paid_at: new Date().toISOString(), verified_at: new Date().toISOString(), order_id: orderId })
-                .in("id", renewalIds);
-              if (vaultIds.length > 0) {
-                const nowIso = new Date().toISOString();
-                const nextIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-                await supabase
-                  .from("safe_bm_vaults" as any)
-                  .update({ last_billing_at: nowIso, next_billing_at: nextIso, status: "active", billing_status: "paid" })
-                  .in("id", vaultIds);
-              }
-              sessionStorage.removeItem("pending_safe_bm_renewals");
-            }
-          }
-        } catch (e) {
-          console.error("[Checkout] SafeBM renewal activation error:", e);
-        }
-
-        const newBalance = profile.balance - chargeTotal;
-        await supabase.from("profiles").update({ balance: newBalance }).eq("user_id", user.id);
-
-        await supabase.from("wallet_transactions").insert({
-          user_id: user.id, type: "purchase", title: `Compra #${orderCode}`,
-          amount: -chargeTotal, balance_after: newBalance, reference_id: orderId,
-        });
-
-        if (couponApplied && coupon.trim()) {
-          const { data: cpn } = await supabase.from("coupons").select("used_count").eq("code", coupon.trim().toUpperCase()).single();
-          if (cpn) await supabase.from("coupons").update({ used_count: cpn.used_count + 1 }).eq("code", coupon.trim().toUpperCase());
         }
 
         // Notify admin about completed order (distinguish reseller sales)
@@ -1866,7 +1804,8 @@ export default function Checkout() {
         }
 
         updateData.status = "processing";
-        await supabase.from("orders").update(updateData).eq("id", orderId);
+        const { error: draftCardError } = await supabase.from("orders").update(updateData).eq("id", orderId);
+        if (draftCardError) throw draftCardError;
 
         // Build proxy data if applicable
         const proxyDataForCard = getProxyPurchaseData();
@@ -1949,72 +1888,10 @@ export default function Checkout() {
             return;
           }
 
-          // Normal product fulfillment
-          await supabase.from("orders").update({ status: "completed" }).eq("id", orderId);
-          const { data: createdItems } = await supabase.from("order_items").select("id, product_id, delivery_data").eq("order_id", orderId);
-          if (createdItems) {
-            for (const oi of createdItems) {
-              if (!oi.product_id) continue;
-
-              // Skip products that are already being handled as proxies (they create subscriptions)
-              const { data: itemProd } = await supabase.from("products").select("icon_type").eq("id", oi.product_id).single();
-              if (itemProd?.icon_type === 'proxy') {
-                console.log(`[Checkout] Skipping fulfillment for proxy item ${oi.id} as it should be handled via subscriptions`);
-                continue;
-              }
-
-              const deliveryData = oi.delivery_data && typeof oi.delivery_data === "object" ? oi.delivery_data as Record<string, unknown> : null;
-              if (deliveryData?.bmLinks || deliveryData?.linkPerfil || deliveryData?.idPerfil || deliveryData?.type) continue;
-              const { data: result } = await supabase.rpc("fulfill_order_item", { p_order_item_id: oi.id, p_product_id: oi.product_id });
-              
-              if (result && (result as any).success && lauthEnabled && lauthEmail) {
-                const profileId = (result as any).data?.idPerfil;
-                if (profileId) {
-                  supabase.functions.invoke('lauth-transfer', {
-                    body: { profileId, email: lauthEmail, itemId: oi.id }
-                  }).then(({ data: lData, error: lErr }) => {
-                    if (lErr) console.error("Lauth transfer error (fallback):", lErr);
-                    else if (lData?.success) {
-                      supabase.from("order_items").update({
-                        delivery_data: {
-                          ...(result as any).data,
-                          lauthDeliveredAt: new Date().toISOString(),
-                          lauthRecipientEmail: lauthEmail
-                        }
-                      }).eq("id", oi.id);
-                    }
-                  });
-                }
-              }
-            }
-          }
-
-          if (couponApplied && coupon.trim()) {
-            const { data: cpn } = await supabase.from("coupons").select("used_count").eq("code", coupon.trim().toUpperCase()).single();
-            if (cpn) await supabase.from("coupons").update({ used_count: cpn.used_count + 1 }).eq("code", coupon.trim().toUpperCase());
-          }
-
-          {
-            let resellerLabel = "";
-            if (activeResellerId) {
-              const { data: rInfo } = await supabase
-                .from("resellers")
-                .select("company_name, brand_name, slug")
-                .eq("id", activeResellerId)
-                .maybeSingle();
-              const rName = (rInfo as any)?.brand_name || (rInfo as any)?.company_name || (rInfo as any)?.slug;
-              if (rName) resellerLabel = ` · Revendedor: ${rName}`;
-            }
-            await supabase.from("notifications").insert({
-              title: activeResellerId ? "Pedido Concluído (Revendedor)" : "Pedido Concluído",
-              message: `Pedido #${orderCode} finalizado — R$ ${chargeTotal.toFixed(2)} (Cartão)${resellerLabel}`,
-              type: "order",
-              global: true,
-            });
-          }
-
+          // Only the verified Stripe webhook confirms and delivers a card order.
+          toast.info("Pagamento encaminhado. A confirmação e entrega serão processadas pelo servidor.");
           sessionStorage.removeItem("proxy_purchase");
-          toast.success("Pagamento aprovado! Pedido realizado.");
+          toast.success("Acompanhe a confirmação em Meus Pedidos.");
           navigate("/orders");
         } else {
           toast.error(cardResult?.status_detail || "Pagamento recusado. Tente outro cartão ou método.");
