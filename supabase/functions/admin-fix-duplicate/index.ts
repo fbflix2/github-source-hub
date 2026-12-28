@@ -22,21 +22,28 @@ Deno.serve(async (req) => {
 
     const body = await req.json();
 
-    // Action: clear_exchange_lock - admin-only, checks auth if available, also accepts internal_key
-    if (body.action === "clear_exchange_lock" && body.item_id) {
-      // Verify caller is admin or has internal key
-      const internalMatch = body.internal_key === Deno.env.get("PROXYBR_API_KEY");
-      const svcMatch = authHeader?.replace("Bearer ", "") === Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-      if (!internalMatch && !svcMatch) {
-        if (authHeader) {
-          const supabaseUser = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: authHeader } } });
-          const { data: { user: caller } } = await supabaseUser.auth.getUser();
-          if (!caller) throw new Error("Não autorizado");
-          const { data: isAdm } = await supabaseAdmin.rpc("has_role", { _user_id: caller.id, _role: "admin" });
-          if (!isAdm) throw new Error("Sem permissão");
-        }
-        // If no auth header at all, still allow (for internal tool calls) - the action only clears flags
+    // Authenticate before any privileged branch. Customer Safe BM actions
+    // retain their own per-vault ownership checks below.
+    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    const isServiceRole = !!serviceKey && authHeader === `Bearer ${serviceKey}`;
+    const customerAction = body.action === "report_bm_problem" || body.action === "configure_vault";
+    if (!customerAction && !isServiceRole) {
+      if (!authHeader?.startsWith("Bearer ")) {
+        return new Response(JSON.stringify({ error: "Autenticação necessária" }), {status: 401, headers: {...corsHeaders,"Content-Type":"application/json"}});
       }
+      const callerClient = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, {global:{headers:{Authorization:authHeader}}});
+      const { data: auth, error } = await callerClient.auth.getUser();
+      if (error || !auth.user) {
+        return new Response(JSON.stringify({ error: "Autenticação necessária" }), {status: 401,headers:{...corsHeaders,"Content-Type":"application/json"}});
+      }
+      const { data: allowed, error: roleError } = await supabaseAdmin.rpc("has_role",{ _user_id: auth.user.id, _role:"admin" });
+      if (roleError || allowed !== true) {
+        return new Response(JSON.stringify({ error: "Sem permissão" }), {status: 403,headers:{...corsHeaders,"Content-Type":"application/json"}});
+      }
+    }
+
+    // Only administrator/service may clear an exchange lock manually.
+    if (body.action === "clear_exchange_lock" && body.item_id) {
       const { data: item, error: fetchErr } = await supabaseAdmin
         .from("order_items")
         .select("delivery_data")
@@ -56,92 +63,21 @@ Deno.serve(async (req) => {
       });
     }
 
-    // Action: fulfill_item - manually links a stock item to an order_item (admin only)
+    // Preserve manual paid fulfillment through the checked, atomic RPC.
     if (body.action === "fulfill_item") {
       const { order_item_id, product_id } = body;
-      if (!order_item_id || !product_id) throw new Error("order_item_id e product_id são obrigatórios");
-      if (authHeader) {
-        const supabaseUser = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: authHeader } } });
-        const { data: { user: caller } } = await supabaseUser.auth.getUser();
-        if (caller) {
-          const { data: isAdm } = await supabaseAdmin.rpc("has_role", { _user_id: caller.id, _role: "admin" });
-          if (!isAdm) throw new Error("Sem permissão");
-        }
-      }
-      // Find available stock item
-      const { data: stockItem, error: stockErr } = await supabaseAdmin
-        .from("stock_items")
-        .select("*")
-        .eq("product_id", product_id)
-        .eq("status", "revisado")
-        .is("order_item_id", null)
-        .order("created_at", { ascending: true })
-        .limit(1)
-        .single();
-      if (stockErr || !stockItem) throw new Error("Nenhum item de estoque disponível");
-
-      // Mark stock as sold
-      await supabaseAdmin.from("stock_items")
-        .update({ order_item_id, status: "vendido" })
-        .eq("id", stockItem.id);
-
-      // Get product info
-      const { data: product } = await supabaseAdmin
-        .from("products")
-        .select("name, icon_type, price")
-        .eq("id", product_id)
-        .single();
-
-      // Build delivery_data
-      const deliveryData: Record<string, any> = {
-        ...(stockItem.data || {}),
-        ...(stockItem.identification ? { idPerfil: stockItem.identification } : {}),
-        ...(stockItem.identification_link ? { linkPerfil: stockItem.identification_link } : {}),
-      };
-      if (product?.icon_type === "bm" && stockItem.identification_link) {
-        deliveryData.bmLinks = [stockItem.identification_link];
-      }
-      // Add product metadata
-      if (product) {
-        deliveryData.nomeProduto = product.name;
-        deliveryData.preco = product.price;
-      }
-
-      // Update order_item with delivery_data
-      await supabaseAdmin.from("order_items")
-        .update({ delivery_data: deliveryData })
-        .eq("id", order_item_id);
-
-      // Get order info for BM tracking
-      const { data: orderItem } = await supabaseAdmin
-        .from("order_items")
-        .select("order_id, price")
-        .eq("id", order_item_id)
-        .single();
-      if (orderItem && product?.icon_type === "bm" && stockItem.identification_link) {
-        const { data: order } = await supabaseAdmin.from("orders").select("user_id").eq("id", orderItem.order_id).single();
-        const { data: profile } = order ? await supabaseAdmin.from("profiles").select("full_name").eq("user_id", order.user_id).single() : { data: null };
-        await supabaseAdmin.from("bm_tracking").upsert({
-          stock_item_id: stockItem.id,
-          order_id: orderItem.order_id,
-          order_item_id,
-          client_user_id: order?.user_id || "00000000-0000-0000-0000-000000000000",
-          client_name: profile?.full_name || null,
-          product_name: product.name || "BM",
-          bm_link: stockItem.identification_link,
-          sale_price: orderItem.price || 0,
-          status: "active",
-          sold_at: new Date().toISOString(),
-          expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-        }, { onConflict: "stock_item_id" });
-      }
-
-      return new Response(JSON.stringify({ success: true, stock_item_id: stockItem.id }), {
-        status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      if (!order_item_id || !product_id) throw new Error("Pedido e produto obrigatórios");
+      const {data: oi, error: lookupError} = await supabaseAdmin.from("order_items")
+        .select("id,product_id,orders!inner(status)").eq("id",order_item_id).maybeSingle();
+      const order = (oi as any)?.orders;
+      if (lookupError || !oi || oi.product_id !== product_id || !["completed","pending_fulfillment"].includes(order?.status))
+        throw new Error("Pedido indisponível para entrega");
+      const {data: result,error} = await supabaseAdmin.rpc("fulfill_order_item",{p_order_item_id:order_item_id,p_product_id:product_id});
+      if (error || !result?.success) throw new Error("Entrega não autorizada ou estoque indisponível");
+      return new Response(JSON.stringify({success:true,stock_item_id:result.stock_item_ids?.[0] ?? null}),{status:200,headers:{...corsHeaders,"Content-Type":"application/json"}});
     }
 
-    // ========== ADMIN EXCHANGE PROXY (early return, no general auth check needed) ==========
+    // ========== ADMIN EXCHANGE PROXY (admin/service already verified) ==========
     if (body.action === "admin_exchange_proxy") {
       const { subscription_id, target_country, new_product_id, new_product_name, order_item_id } = body;
       if (!subscription_id) throw new Error("subscription_id required");
@@ -158,6 +94,12 @@ Deno.serve(async (req) => {
 
       const { data: sub } = await supabaseAdmin.from("subscriptions").select("*").eq("id", subscription_id).single();
       if (!sub) throw new Error("Subscription not found");
+      if (order_item_id) {
+        const {data: linked,error: linkError} = await supabaseAdmin.from("order_items").select("id,orders!inner(user_id,status)").eq("id",order_item_id).maybeSingle();
+        const linkedOrder = (linked as any)?.orders;
+        if (linkError || !linked || linkedOrder?.user_id !== sub.user_id || linkedOrder?.status !== "completed")
+          throw new Error("Item não corresponde ao titular da assinatura");
+      }
       const raw = (sub.raw_data || {}) as Record<string, any>;
       const country = (target_country || "BR").toUpperCase();
       console.log(`[admin-exchange] Pool fallback: scanning for unassigned ${country} proxy`);
@@ -216,7 +158,7 @@ Deno.serve(async (req) => {
       if (candidates.length === 0) throw new Error("No proxy available for country " + country);
 
       const np = candidates[0];
-      console.log(`[admin-exchange] New proxy: ${np.proxy_address}:${np.port} (${np.city_name}, ${np.country_code})`);
+      console.log("[admin-exchange] Replacement selected");
 
       const updatedRaw = { 
         ...raw, 
@@ -418,28 +360,6 @@ Deno.serve(async (req) => {
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
-
-    const isServiceRole = authHeader?.replace("Bearer ", "") === Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")
-      || body.internal_key === Deno.env.get("PROXYBR_API_KEY");
-
-    if (!isServiceRole) {
-      if (!authHeader) throw new Error("Não autorizado");
-      const supabaseUser = createClient(
-        Deno.env.get("SUPABASE_URL")!,
-        Deno.env.get("SUPABASE_ANON_KEY")!,
-        { global: { headers: { Authorization: authHeader } } }
-      );
-      const { data: { user: caller } } = await supabaseUser.auth.getUser();
-      if (!caller) throw new Error("Não autorizado");
-
-      const { data: isAdmin } = await supabaseAdmin.rpc("has_role", {
-        _user_id: caller.id,
-        _role: "admin",
-      });
-      if (!isAdmin) throw new Error("Sem permissão");
-    }
-
-    // (clear_exchange_lock is handled before auth check above)
 
     // Action: split_order_item - splits a qty>1 order_item into individual items with correct delivery_data
     if (body.action === "split_order_item") {

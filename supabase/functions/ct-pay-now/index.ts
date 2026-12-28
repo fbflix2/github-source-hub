@@ -1,3 +1,4 @@
+import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const corsHeaders = {
@@ -29,6 +30,8 @@ Deno.serve(async (req) => {
       });
     }
     const userId = userData.user.id;
+    const signupDenied = await signupWhatsAppGuard(userId, corsHeaders);
+    if (signupDenied) return signupDenied;
 
     const { ct_client_id } = await req.json().catch(() => ({}));
     if (!ct_client_id) {

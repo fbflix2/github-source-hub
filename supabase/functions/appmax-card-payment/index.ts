@@ -1,3 +1,4 @@
+import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
 const corsHeaders = {
@@ -245,7 +246,9 @@ Deno.serve(async (req) => {
       authHeader.replace('Bearer ', ''),
     )
     if (claimsError || !claimsData?.claims?.sub) return json({ error: 'Token inválido' }, 401)
-    const userId = String(claimsData.claims.sub)
+    const userId = String(claimsData.claims.sub);
+    const signupDenied = await signupWhatsAppGuard(userId, corsHeaders);
+    if (signupDenied) return signupDenied;
     const userEmail = String(claimsData.claims.email || '')
 
     // ---- Input validation ----

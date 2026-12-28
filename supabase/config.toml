@@ -168,3 +168,6 @@ verify_jwt = false
 
 [functions.migration-official-dispatch]
 verify_jwt = false
+
+[functions.signup-whatsapp-verification]
+verify_jwt = true

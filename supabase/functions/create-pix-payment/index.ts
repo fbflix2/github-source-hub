@@ -1,3 +1,4 @@
+import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { buildWooviCustomer } from "../_shared/woovi-customer.ts";
 import { resolveOpenPixGateway } from "../_shared/openpix-gateway.ts";
@@ -44,6 +45,8 @@ Deno.serve(async (req) => {
     }
 
     const userId = userData.user.id;
+    const signupDenied = await signupWhatsAppGuard(userId, corsHeaders);
+    if (signupDenied) return signupDenied;
     const { amount, order_id, proxy_data, reseller_id, safe_bm_renewal_ids } = await req.json();
     const numericAmount = Number(amount);
 
@@ -60,6 +63,8 @@ Deno.serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
+    const { data: profile, error: profileError } = await adminClient.from("profiles").select("status").eq("user_id",userId).maybeSingle();
+    if (profileError || profile?.status !== "active") return new Response(JSON.stringify({error:"Cliente indisponível"}),{status:403,headers:{...corsHeaders,"Content-Type":"application/json"}});
     if (order_id) {
       const {error: validationError}=await adminClient.rpc("safebm_prepare_external",{p_user:userId,p_order:order_id,p_amount:numericAmount,p_renewals:Array.isArray(safe_bm_renewal_ids)?safe_bm_renewal_ids:[]});
       if(validationError) return new Response(JSON.stringify({error:validationError.message}),{status:409,headers:{...corsHeaders,"Content-Type":"application/json"}});
@@ -75,7 +80,12 @@ Deno.serve(async (req) => {
         .eq("id", order_id)
         .maybeSingle();
       if (orderOwnerError) throw orderOwnerError;
-      if (orderOwner?.reseller_id === BLACKPROXY_RESELLER_ID) {
+      if (!orderOwner || orderOwner.user_id !== userId) {
+        return new Response(JSON.stringify({ error: "Pedido não pertence ao usuário autenticado" }), {
+          status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (orderOwner.reseller_id === BLACKPROXY_RESELLER_ID) {
         if (orderOwner.user_id !== userId) {
           return new Response(JSON.stringify({ error: "Pedido não pertence ao usuário autenticado" }), {
             status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -134,12 +144,13 @@ Deno.serve(async (req) => {
         .from("orders")
         .update({ reseller_id: effectiveResellerId })
         .eq("id", order_id)
+        .eq("user_id", userId)
         .is("reseller_id", null);
     }
 
     // Create payment record
     const paymentCode = `PIX-${Date.now()}`;
-    const { data: payment, error: paymentError } = await supabase
+    const { data: payment, error: paymentError } = await adminClient
       .from("payments")
       .insert({
         user_id: userId,
@@ -335,7 +346,7 @@ async function createResellerMpPix(p: {
     status, headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
   const paymentCode = `PIX-${Date.now()}`;
-  const { data: payment, error: paymentError } = await p.supabase
+  const { data: payment, error: paymentError } = await p.adminClient
     .from("payments")
     .insert({
       user_id: p.userId, amount: p.numericAmount, code: paymentCode,

@@ -204,6 +204,12 @@ Deno.serve(async (req) => {
 
   try {
     const body = await req.json();
+    // Registration OTPs must not be written into logs or CRM messages (including raw payloads).
+    if (JSON.stringify(body).includes("FBFLIX | Confirmação de cadastro")) {
+      return new Response(JSON.stringify({ success: true, ignored: "signup_otp" }), {
+        status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
     console.log("Webhook received:", JSON.stringify(body).slice(0, 800));
 
     // W-API webhook fields

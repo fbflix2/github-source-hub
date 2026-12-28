@@ -1,3 +1,4 @@
+import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
 const corsHeaders = {
@@ -56,7 +57,9 @@ Deno.serve(async (req) => {
       authHeader.replace('Bearer ', ''),
     )
     if (authError || !authData?.user?.id) return json({ error: 'Token inválido' }, 401)
-    const userId = authData.user.id
+    const userId = authData.user.id;
+    const signupDenied = await signupWhatsAppGuard(userId, corsHeaders);
+    if (signupDenied) return signupDenied;
 
     const admin = createClient(
       Deno.env.get('SUPABASE_URL')!,
@@ -103,33 +106,32 @@ Deno.serve(async (req) => {
       const paymentId = String(body.payment_id || '')
       const { data: payment } = await admin
         .from('payments')
-        .select('id, user_id, status, gateway_reference')
+        .select('id, user_id, status, gateway_reference, gateway, amount, order_id')
         .eq('id', paymentId)
         .maybeSingle()
-      if (!payment || payment.user_id !== userId) return json({ error: 'Pagamento não encontrado' }, 404)
+      if (!payment || payment.user_id !== userId || payment.gateway !== 'stripe') return json({ error: 'Pagamento não encontrado' }, 404)
 
       let stripeStatus: string | null = null
       if (payment.gateway_reference) {
         const pi = await stripeFetch(secret, `/payment_intents/${payment.gateway_reference}`)
         stripeStatus = pi.data?.status || null
-        if (stripeStatus === 'succeeded' && payment.status !== 'completed') {
-          await admin.from('payments').update({ status: 'completed' }).eq('id', payment.id)
-        }
+        // Status requests never mutate financial state; the verified webhook settles the payment.
+        if (!pi.ok || pi.data?.metadata?.payment_id !== payment.id || pi.data?.metadata?.user_id !== userId || (pi.data?.metadata?.order_id || '') !== (payment.order_id || '')) stripeStatus = null
       }
       return json({ status: payment.status, stripe_status: stripeStatus })
     }
 
     // create_intent
     const amount = Number(body.amount)
-    if (!amount || amount < 5) return json({ error: 'Valor mínimo para cartão: R$ 5,00' }, 400)
+    if (!Number.isFinite(amount) || amount < 5) return json({ error: 'Valor mínimo para cartão: R$ 5,00' }, 400)
 
     const { data: profile } = await admin
       .from('profiles')
-      .select('card_payment_enabled, full_name, cpf, phone, stripe_customer_id')
+      .select('card_payment_enabled, full_name, cpf, phone, stripe_customer_id, status')
       .eq('user_id', userId)
       .maybeSingle()
 
-    if (!profile?.card_payment_enabled) {
+    if (!profile?.card_payment_enabled || profile.status !== 'active') {
       return json({ error: 'Pagamento via cartão não habilitado para sua conta' }, 403)
     }
 

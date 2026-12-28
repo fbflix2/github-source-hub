@@ -1,3 +1,4 @@
+import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const corsHeaders = {
@@ -94,6 +95,8 @@ Deno.serve(async (req) => {
     }
 
     const userId = authUserData.user.id;
+    const signupDenied = await signupWhatsAppGuard(userId, corsHeaders);
+    if (signupDenied) return signupDenied;
 
     // Check if user has card payment enabled
     const supabaseAdmin = createClient(
@@ -103,11 +106,11 @@ Deno.serve(async (req) => {
 
     const { data: profile } = await supabaseAdmin
       .from("profiles")
-      .select("card_payment_enabled, full_name, cpf")
+      .select("card_payment_enabled, full_name, cpf, status")
       .eq("user_id", userId)
       .single();
 
-    if (!profile?.card_payment_enabled) {
+    if (!profile?.card_payment_enabled || profile.status !== 'active') {
       return new Response(JSON.stringify({ error: "Pagamento via cartão não habilitado para sua conta" }), {
         status: 403,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -137,7 +140,7 @@ Deno.serve(async (req) => {
 
     // Create payment record
     const paymentCode = `CARD-${Date.now()}`;
-    const { data: payment, error: paymentError } = await supabase
+    const { data: payment, error: paymentError } = await supabaseAdmin
       .from("payments")
       .insert({
         user_id: userId,
@@ -209,9 +212,12 @@ Deno.serve(async (req) => {
     const mpData = await mpResponse.json();
     console.log("MP response status:", mpData.status, "detail:", mpData.status_detail);
 
+    if (mpData.status === "approved" && (!mpResponse.ok || mpData.external_reference !== payment.id || mpData.currency_id !== "BRL" || Math.round(Number(mpData.transaction_amount)*100) !== Math.round(numericAmount*100) || !mpData.id)) {
+      return new Response(JSON.stringify({error:"Pagamento exige conciliação"}),{status:409,headers:{...corsHeaders,"Content-Type":"application/json"}});
+    }
     // Update payment record
-    const finalStatus = mpData.status === "approved" ? "completed" : mpData.status === "in_process" ? "pending" : "failed";
-    await supabaseAdmin
+    const finalStatus = mpData.status === "approved" ? (order_id ? "completed" : "pending") : mpData.status === "in_process" ? "pending" : "failed";
+    const { error: paymentStateError } = await supabaseAdmin
       .from("payments")
       .update({
         status: finalStatus,
@@ -225,8 +231,18 @@ Deno.serve(async (req) => {
         },
       })
       .eq("id", payment.id);
+    if (paymentStateError) throw paymentStateError;
+    if (mpData.status === "approved" && !order_id) {
+      const {data:result,error}=await supabaseAdmin.rpc("finance_credit_verified_recharge",{
+        p_payment:payment.id,p_gateway:"mercadopago",p_amount:Number(mpData.transaction_amount),p_reference:String(mpData.id),
+      });
+      if (error || !["completed","already_completed"].includes(result)) return new Response(JSON.stringify({error:"Pagamento exige conciliação"}),{status:409,headers:{...corsHeaders,"Content-Type":"application/json"}});
+    }
 
     if (mpData.status === "approved" && order_id) {
+      // The verified gateway payment is already committed. Transition the bound order before fulfillment.
+      const {error:orderError}=await supabaseAdmin.from("orders").update({status:"completed"}).eq("id",order_id).eq("user_id",userId).in("status",["pending","processing","abandoned","payment_failed","pending_fulfillment","completed"]);
+      if(orderError) return new Response(JSON.stringify({error:"Pedido exige conciliação"}),{status:409,headers:{...corsHeaders,"Content-Type":"application/json"}});
       const fulfilled = await fulfillMissingStockItems(supabaseAdmin, order_id);
       console.log(`[create-card-payment] Auto-fulfilled ${fulfilled} stock item(s) for order ${order_id}`);
     }

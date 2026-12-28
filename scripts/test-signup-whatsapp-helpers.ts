@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import {normalizePhone,code6,digest,messageFor,acceptedDelivery} from "../supabase/functions/signup-whatsapp-verification/otp.ts";
+assert.equal(normalizePhone("(11) 99999-9999"),"5511999999999");
+assert.equal(normalizePhone("+55 11 99999-9999"),"5511999999999");
+assert.equal(normalizePhone("5511999999999"),"5511999999999");
+assert.equal(normalizePhone("+1 415 555 2671"),"14155552671");
+for(const bad of ["123","99999","551199999999","1a999999999","+0000000000","55 00 99999-9999","11 11111-1111"])assert.equal(normalizePhone(bad),null,bad);
+for(let i=0;i<1000;i++)assert.match(code6(),/^\d{6}$/);
+assert.notEqual(await digest("key",["uid","phone","a","123456"]),await digest("key",["uid","phone","b","123456"]));
+assert.match(await digest("key",["a"]),/^[a-f0-9]{64}$/);
+assert.ok(messageFor("123456").includes("123456"));
+assert.equal(acceptedDelivery(true,{error:false,messageId:"ok"}),true);
+assert.equal(acceptedDelivery(true,{error:true,messageId:"no"}),false);
+assert.equal(acceptedDelivery(true,{}),false);
+assert.equal(acceptedDelivery(false,{success:true}),false);
+console.log("13 helper assertions; 1000 random 6-digit codes; no messages sent.");
