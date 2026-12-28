@@ -1,3 +1,4 @@
+import { storedWhatsappPhone, WHATSAPP_EXAMPLE } from "@/lib/whatsapp-phone";
 import { useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -41,6 +42,8 @@ export default function NewClientModal({ open, onClose, onCreated }: NewClientMo
       return;
     }
 
+    const canonical=form.phone.trim()?storedWhatsappPhone(form.phone):null;
+    if(form.phone.trim()&&!canonical){toast.error("WhatsApp inválido. Inclua + e DDI para outros países.");return;}
     setLoading(true);
     try {
       const { data, error } = await supabase.functions.invoke("import-clients", {
@@ -49,7 +52,7 @@ export default function NewClientModal({ open, onClose, onCreated }: NewClientMo
             {
               email: form.email.trim(),
               full_name: form.full_name.trim() || undefined,
-              phone: form.phone.trim() || undefined,
+              phone: canonical || undefined,
               cpf: form.cpf.trim() || undefined,
             },
           ],
@@ -122,7 +125,7 @@ export default function NewClientModal({ open, onClose, onCreated }: NewClientMo
                 <Input
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                  placeholder="(11) 99999-9999"
+                  placeholder={WHATSAPP_EXAMPLE} type="tel" maxLength={32}
                   className="bg-white/5 border-white/10 text-white placeholder-white/30"
                 />
               </div>

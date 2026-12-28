@@ -1,3 +1,4 @@
+import { storedWhatsappPhone, WHATSAPP_EXAMPLE } from "@/lib/whatsapp-phone";
 import { useState, useEffect } from "react";
 import { signupWhatsappRequest } from "@/components/SignupWhatsAppGate";
 import { useNavigate, Link } from "react-router-dom";
@@ -68,13 +69,6 @@ function maskCNPJ(v: string) {
     .replace(/\.(\d{3})(\d)/, ".$1/$2")
     .replace(/(\d{4})(\d)/, "$1-$2");
 }
-function maskPhone(v: string) {
-  const d = v.replace(/\D/g, "").slice(0, 11);
-  if (d.length <= 10)
-    return d.replace(/(\d{2})(\d{4})(\d{0,4})/, "($1) $2-$3").trim();
-  return d.replace(/(\d{2})(\d{5})(\d{0,4})/, "($1) $2-$3").trim();
-}
-
 const RESELLER_SIGNUP_DRAFT = "fbflix_reseller_signup_draft";
 function readSignupDraft() {
  try {
@@ -124,13 +118,13 @@ export default function RevendaCadastro() {
       return;
     }
     const cnpjDigits = form.cnpj.replace(/\D/g, "");
-    const phoneDigits = form.whatsapp.replace(/\D/g, "");
+    const phoneDigits = storedWhatsappPhone(form.whatsapp);
     if (cnpjDigits.length !== 14) {
       toast.error("CNPJ inválido");
       return;
     }
-    if (phoneDigits.length < 10) {
-      toast.error("WhatsApp inválido");
+    if (!phoneDigits) {
+      toast.error("WhatsApp inválido. Inclua + e DDI para outros países.");
       return;
     }
 
@@ -391,10 +385,11 @@ export default function RevendaCadastro() {
                 autoComplete="email"
               />
               <Field
-                label="WhatsApp"
+                label="WhatsApp (DDD ou DDI)"
                 value={form.whatsapp}
-                onChange={(v) => update("whatsapp", maskPhone(v))}
-                placeholder="(11) 99999-9999"
+                onChange={(v) => update("whatsapp", v)}
+                placeholder={WHATSAPP_EXAMPLE}
+                type="tel"
                 autoComplete="tel"
               />
             </div>

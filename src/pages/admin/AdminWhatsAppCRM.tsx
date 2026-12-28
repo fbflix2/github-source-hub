@@ -579,7 +579,7 @@ export default function AdminWhatsAppCRM() {
       const { data, error } = await supabase.functions.invoke("wapi-send", {
         body: {
           action: "send-text",
-          phone: selectedPhone,
+          phone: "+"+selectedPhone.replace(/\D/g,""),
           message,
           event_key: "crm_manual",
           user_id: selectedConvo?.client_user_id || null,
@@ -676,7 +676,7 @@ export default function AdminWhatsAppCRM() {
       if (!url) return;
       const caption = draft.trim();
       let payload: any = {
-        phone: selectedPhone,
+        phone: "+"+selectedPhone.replace(/\D/g,""),
         event_key: "crm_manual",
         user_id: selectedConvo?.client_user_id || null,
         sender_user_id: me,
@@ -765,7 +765,7 @@ export default function AdminWhatsAppCRM() {
       if(activePhoneRef.current!==target.phone) return;
       const url=await uploadToBucket(converted.file,converted.ext);
       if(!url||activePhoneRef.current!==target.phone) return;
-      const {data,error}=await supabase.functions.invoke("wapi-send",{body:{action:"send-audio",phone:target.phone,audio_url:url,event_key:"crm_manual",user_id:selectedConvo?.client_user_id||null,sender_user_id:me,sender_department_id:myDeptId,reply_to_message_id:target.replyId}});
+      const {data,error}=await supabase.functions.invoke("wapi-send",{body:{action:"send-audio",phone:"+"+target.phone.replace(/\D/g,""),audio_url:url,event_key:"crm_manual",user_id:selectedConvo?.client_user_id||null,sender_user_id:me,sender_department_id:myDeptId,reply_to_message_id:target.replyId}});
       if(error)throw new Error(await describeSendError(error));
       if(!data?.success)throw new Error(data?.error||data?.reason||"Envio não confirmado");
       if(activePhoneRef.current===target.phone){setAudioDraft(null);setReplyTarget(null);if(selectedConvo?.status==="resolved")await updateConvo({status:"open"});refetchMessages();refetchConvos();}

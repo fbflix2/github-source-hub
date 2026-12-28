@@ -1,3 +1,4 @@
+import { whatsappE164 } from "@/lib/whatsapp-phone";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -138,8 +139,9 @@ export default function AdminBmsRodadas() {
   };
 
   const openWA = (phone: string) => {
-    const clean = phone.replace(/\D/g, "");
-    window.open(`https://wa.me/${clean.startsWith("55") ? clean : "55" + clean}`, "_blank");
+    const clean = whatsappE164(phone);
+    if(!clean){toast.error("WhatsApp inválido");return;}
+    window.open(`https://wa.me/${clean}`, "_blank");
   };
 
   return (

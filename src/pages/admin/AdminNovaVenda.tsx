@@ -1,3 +1,4 @@
+import { whatsappE164 } from "@/lib/whatsapp-phone";
 import { useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
@@ -1284,11 +1285,11 @@ export default function AdminNovaVenda() {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const phone = (selectedClient?.phone || "").replace(/\D/g, "");
+                                  const phone = whatsappE164(selectedClient?.phone || "");
                                   const msg = encodeURIComponent(
                                     `Olá ${selectedClient?.full_name || ""}! 👋\n\nSegue o link para efetuar o pagamento via PIX:\n${pixShareLink}\n\nValor: ${totalValue.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}\n\nQualquer dúvida estamos à disposição! ✅`
                                   );
-                                  const url = phone ? `https://wa.me/55${phone}?text=${msg}` : `https://wa.me/?text=${msg}`;
+                                  const url = phone ? `https://wa.me/${phone}?text=${msg}` : `https://wa.me/?text=${msg}`;
                                   window.open(url, "_blank");
                                 }}
                                 className="flex items-center justify-center gap-2 py-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shadow-lg shadow-emerald-600/20"

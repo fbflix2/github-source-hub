@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { MessageCircle, Loader2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
+import { storedWhatsappPhone, WHATSAPP_EXAMPLE } from "@/lib/whatsapp-phone";
 
 interface WhatsAppRequiredPopupProps {
   open: boolean;
@@ -14,36 +15,29 @@ interface WhatsAppRequiredPopupProps {
   userId: string;
 }
 
-function formatPhone(value: string) {
-  const digits = value.replace(/\D/g, "").slice(0, 11);
-  if (digits.length <= 2) return digits;
-  if (digits.length <= 7) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
-  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
-}
-
 export function WhatsAppRequiredPopup({ open, onClose, onSaved, userId }: WhatsAppRequiredPopupProps) {
   const [phone, setPhone] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const digits = phone.replace(/\D/g, "");
-  const isValid = digits.length >= 10 && digits.length <= 11;
+  const canonical = storedWhatsappPhone(phone);
+  const isValid = canonical !== null;
 
   const handleSave = async () => {
-    if (!isValid) {
-      toast.error("Informe um número válido com DDD");
+    if (!canonical) {
+      toast.error("Informe um número válido com DDD ou +DDI");
       return;
     }
     setSaving(true);
     try {
       const { error } = await supabase
         .from("profiles")
-        .update({ phone: digits })
+        .update({ phone: canonical })
         .eq("user_id", userId);
 
       if (error) throw error;
 
       toast.success("WhatsApp salvo com sucesso!");
-      onSaved(digits);
+      onSaved(canonical);
     } catch {
       toast.error("Erro ao salvar. Tente novamente.");
     } finally {
@@ -68,16 +62,20 @@ export function WhatsAppRequiredPopup({ open, onClose, onSaved, userId }: WhatsA
 
         <div className="space-y-4 pt-2">
           <div className="space-y-2">
-            <Label htmlFor="whatsapp-phone">Número com DDD</Label>
+            <Label htmlFor="whatsapp-phone">WhatsApp (DDD ou DDI)</Label>
             <Input
               id="whatsapp-phone"
               type="tel"
-              placeholder="(00) 00000-0000"
+              placeholder={WHATSAPP_EXAMPLE}
+              maxLength={32}
+              autoComplete="tel"
+              inputMode="tel"
               value={phone}
-              onChange={(e) => setPhone(formatPhone(e.target.value))}
+              onChange={(e) => setPhone(e.target.value)}
               className="text-base"
               autoFocus
             />
+            <p className="text-xs text-muted-foreground">Brasil: informe DDD e número. Outros países: digite + e o código do país, por exemplo +351 (Portugal).</p>
           </div>
 
           <Button
