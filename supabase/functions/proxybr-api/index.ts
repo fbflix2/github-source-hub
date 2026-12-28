@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { adminProxyAuthorized, activeProxyUser, proxyIsAdmin, proxyError, eligibleProxySubscription, proxyHeld, assertProxyProductOrder, ensureProxyPurchasePaid, paidProxyClaim, completeProxyClaim, reserveProxyRenewal, completeProxyRenewal } from "../_shared/proxy-security.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -204,12 +205,12 @@ Deno.serve(async (req) => {
     const bodyText = await req.clone().text();
     let bodyClone: any = {};
     try { bodyClone = JSON.parse(bodyText); } catch {}
-    console.log(`Parsed action: ${bodyClone.action}`);
+    if(req.method!=="POST"||typeof bodyClone.action!=="string") return proxyError("Ação inválida",400,corsHeaders);
+    const gateAdmin=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    if(String(bodyClone.action).startsWith("admin-")&&!await adminProxyAuthorized(req,gateAdmin)) return proxyError("Acesso negado",403,corsHeaders);
     if (bodyClone.action === "admin-refresh-subscriptions") {
-      // Accept any valid server key for admin operations
-      const token = authHeader?.replace("Bearer ", "") || "";
-      const isAdmin = token.length > 100; // JWTs and service keys are long
-      if (isAdmin) {
+      // Privilege was verified above using authenticated role or trusted service.
+      {
         const codes: string[] = bodyClone.codes || [];
         if (!codes.length) throw new Error("codes é obrigatório");
         const supabaseAdmin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
@@ -248,13 +249,15 @@ Deno.serve(async (req) => {
 
     // Admin manual proxy fulfillment (no user JWT needed)
     if (bodyClone.action === "admin-fulfill-proxybr") {
-      // Require at least an auth header for admin actions
-      const token = authHeader?.replace("Bearer ", "") || "";
-      if (!token && !bodyClone._internal) throw new Error("Não autorizado");
+      // Privilege was verified above; validate the manual sale association.
       console.log("[admin-fulfill-proxybr] Starting manual fulfillment");
 
       const { order_item_id, user_id, external_id } = bodyClone;
       if (!order_item_id || !user_id || !external_id) throw new Error("order_item_id, user_id, external_id obrigatórios");
+      const {data:manualItem,error:manualErr}=await gateAdmin.from("order_items").select("id,order_id,product_id,quantity,delivery_data,products:product_id(external_id,icon_type)").eq("id",order_item_id).maybeSingle();
+      if(manualErr||!manualItem||manualItem.products?.icon_type!=="proxy"||String(manualItem.products?.external_id)!==String(external_id)||manualItem.delivery_data?.fulfilled===true||Number(manualItem.quantity)!==1) throw new Error("Item da venda manual inválido ou já entregue");
+      const {data:manualOrder}=await gateAdmin.from("orders").select("user_id,status,total").eq("id",manualItem.order_id).maybeSingle();
+      if(!manualOrder||manualOrder.user_id!==user_id||!["completed","paid","delivered","pending_fulfillment"].includes(manualOrder.status)||Number(manualOrder.total)<0||!await activeProxyUser(gateAdmin,user_id)) throw new Error("Venda manual inválida");
 
       const supabaseAdmin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 
@@ -273,7 +276,6 @@ Deno.serve(async (req) => {
         quantity: 1, interval: "monthly", product_variant_id: variant.id,
       }));
       const contractText = await contractResp.text();
-      console.log(`[admin-fulfill] Contract [${contractResp.status}]: ${contractText.substring(0, 500)}`);
       if (!contractResp.ok) throw new Error(`Erro: ${contractText.substring(0, 200)}`);
 
       let contractData: any;
@@ -292,8 +294,9 @@ Deno.serve(async (req) => {
 
         await supabaseAdmin.from("subscriptions").insert({
           name: subCode, type: "proxybr", status: "active", user_id,
+          product_id:manualItem.product_id,
           start_date: new Date().toISOString(), end_date: endDate,
-          auto_renew: contractData.auto_renew_active ?? false, raw_data: contractData,
+          auto_renew: contractData.auto_renew_active ?? false, raw_data: {...contractData,order_id:manualItem.order_id,admin_allocated:true},
         });
 
         const { data: { user: buyerUser } } = await supabaseAdmin.auth.admin.getUserById(user_id);
@@ -312,11 +315,7 @@ Deno.serve(async (req) => {
     }
 
     if (bodyClone.action === "admin-replace-proxybr-subscription") {
-      const token = authHeader?.replace("Bearer ", "") || "";
-      const isInternalAdminCall = token.length > 100;
-      if (!isInternalAdminCall) {
-        throw new Error("Não autorizado");
-      }
+      // Privilege was verified above.
 
       const { subscriptionCode, user_id, notes } = bodyClone as {
         subscriptionCode: string;
@@ -475,7 +474,19 @@ Deno.serve(async (req) => {
       email: (claimsData.claims.email as string) || "",
     };
 
+    if(!await activeProxyUser(gateAdmin,user.id)) return proxyError("Conta indisponível",403,corsHeaders);
+    const {data:{user:currentUser},error:currentUserErr}=await supabase.auth.getUser(token);
+    if(currentUserErr||!currentUser||currentUser.id!==user.id||(currentUser.banned_until&&new Date(currentUser.banned_until).getTime()>Date.now())) return proxyError("Sessão inválida",401,corsHeaders);
     const { action, ...params } = await req.json();
+    const callerAdmin=await proxyIsAdmin(gateAdmin,user.id);
+    const adminActions=new Set(["get-me","get-subscriptions","get-all-subscriptions","relink-all-subscriptions","sync-subscriptions","check-subscription-count","update-subscription-notes","contract-subscription"]);
+    if(adminActions.has(action)&&!callerAdmin) return proxyError("Acesso restrito à administração",403,corsHeaders);
+    if(action==="get-subscription"||action==="toggle-auto-renew") {
+      const code=normalizeSubscriptionCode(String(params.subscriptionCode||""));
+      const {data:owned}=await gateAdmin.from("subscriptions").select("id,user_id,status,raw_data").eq("name",code).eq("type","proxybr").maybeSingle();
+      if(!owned||(!callerAdmin&&owned.user_id!==user.id)||proxyHeld(owned)) return proxyError("Assinatura indisponível",403,corsHeaders);
+      if(action==="get-subscription"&&!callerAdmin&&!["active","expiring"].includes(owned.status)) return proxyError("Assinatura indisponível",403,corsHeaders);
+    }
 
 
     // =============================================
@@ -490,27 +501,22 @@ Deno.serve(async (req) => {
         total: number;
       };
 
-      if (!order_id || !product_variant_id || !total) {
-        throw new Error("Parâmetros obrigatórios: order_id, product_variant_id, total");
-      }
+      if (!order_id || !product_variant_id || !Number.isInteger(Number(quantity)) || Number(quantity)<=0 || (interval&&interval!=="monthly")) throw new Error("Dados da compra inválidos");
 
       const supabaseAdmin = createClient(
         Deno.env.get("SUPABASE_URL")!,
         Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
       );
 
-      // 1. Check balance
-      const { data: profile, error: profileError } = await supabaseAdmin
-        .from("profiles")
-        .select("balance")
-        .eq("user_id", user.id)
-        .single();
-
-      if (profileError || !profile) throw new Error("Perfil não encontrado");
-      if (profile.balance < total) {
-        throw new Error(`Saldo insuficiente. Você tem R$ ${profile.balance.toFixed(2)} e precisa de R$ ${total.toFixed(2)}`);
-      }
-
+      const verified=await assertProxyProductOrder(supabaseAdmin,{userId:user.id,orderId:order_id,quantity:Number(quantity),kind:"proxybr"});
+      const catalogResp=await proxyFetch(`${PROXYBR_BASE}/products`,PROXYBR_API_KEY);
+      if(!catalogResp.ok) throw new Error("Catálogo do fornecedor indisponível");
+      const catalog=await catalogResp.json();
+      const matching=Array.isArray(catalog)?catalog.find((p:any)=>String(p.id)===String(verified.product.external_id)):null;
+      if(!matching || !Array.isArray(matching.variant) || !matching.variant.some((v:any)=>String(v.id)===String(product_variant_id))) throw new Error("Variante incompatível com pedido");
+      await ensureProxyPurchasePaid(supabaseAdmin,{userId:user.id,orderId:order_id});
+      const claim=await paidProxyClaim(supabaseAdmin,{userId:user.id,orderId:order_id,productId:verified.product.id,quantity:verified.quantity,kind:"proxybr"});
+      if(claim.already_allocated) return new Response(JSON.stringify({success:true,already_allocated:true}),{headers:{...corsHeaders,"Content-Type":"application/json"}});
       // 2. Contract proxy via ProxyBR API
       console.log(`[purchase-proxy-with-balance] Contracting proxy: variant=${product_variant_id}, qty=${quantity || 1}, interval=${interval || "monthly"}`);
       const contractUrl = `${PROXYBR_BASE}/subscriptions/contract`;
@@ -520,7 +526,6 @@ Deno.serve(async (req) => {
         product_variant_id,
       }));
       const contractText = await contractResp.text();
-      console.log(`[purchase-proxy-with-balance] ProxyBR response [${contractResp.status}]: ${contractText.substring(0, 500)}`);
 
       if (!contractResp.ok) {
         let errDetails: any;
@@ -542,7 +547,6 @@ Deno.serve(async (req) => {
           if (detailResp.ok) {
             const detailText = await detailResp.text();
             const detailData = JSON.parse(detailText);
-            console.log(`[purchase-proxy-with-balance] Detail response: ${detailText.substring(0, 800)}`);
             if (!endDate) {
               endDate = detailData.due_date || detailData.end_date || null;
             }
@@ -578,58 +582,44 @@ Deno.serve(async (req) => {
         }
       }
 
-      // 3. Debit balance
-      const newBalance = profile.balance - total;
-      await supabaseAdmin.from("profiles").update({ balance: newBalance }).eq("user_id", user.id);
-
-      // 4. Create wallet transaction
-      await supabaseAdmin.from("wallet_transactions").insert({
-        user_id: user.id,
-        type: "purchase",
-        title: `Compra Proxy #${subCode || order_id.slice(0, 8)}`,
-        amount: -total,
-        balance_after: newBalance,
-        reference_id: order_id,
-      });
-
-      // 5. Update order status to completed
-      await supabaseAdmin.from("orders").update({
-        status: "completed",
-        payment_method: "saldo",
-      }).eq("id", order_id);
-
+      if(!subCode) throw new Error("Fornecedor não confirmou a criação da assinatura; pagamento em revisão.");
       // 6. Save subscription locally
       if (subCode) {
         const { data: existingSub } = await supabaseAdmin
           .from("subscriptions")
-          .select("id, raw_data")
+          .select("id, user_id, raw_data")
           .eq("name", subCode)
           .eq("type", "proxybr")
           .maybeSingle();
 
         if (existingSub) {
+          if(existingSub.user_id!==user.id||proxyHeld(existingSub)) throw new Error("Assinatura do fornecedor já possui vínculo");
           const prevRaw = (existingSub.raw_data || {}) as Record<string, any>;
           const newRaw = contractData.subscription || contractData;
           const profileTags = Object.fromEntries(Object.entries(prevRaw).filter(([k]) => k.startsWith("profile_tag")));
-          const mergedRaw = { ...newRaw, ...profileTags };
-          await supabaseAdmin.from("subscriptions").update({
+          const mergedRaw = { ...newRaw, ...profileTags, order_id };
+          const {error:saveError}=await supabaseAdmin.from("subscriptions").update({
+            product_id:verified.product.id,
             user_id: user.id,
             status: "active",
             end_date: endDate || null,
             auto_renew: contractData.subscription?.auto_renew_active ?? contractData.auto_renew_active ?? false,
             raw_data: mergedRaw,
           }).eq("id", existingSub.id);
+          if(saveError) throw new Error("Falha ao registrar assinatura");
         } else {
-          await supabaseAdmin.from("subscriptions").insert({
+          const {error:insertError}=await supabaseAdmin.from("subscriptions").insert({
             name: subCode,
+            product_id:verified.product.id,
             type: "proxybr",
             status: "active",
             user_id: user.id,
             start_date: new Date().toISOString(),
             end_date: endDate || null,
             auto_renew: contractData.subscription?.auto_renew_active ?? contractData.auto_renew_active ?? false,
-            raw_data: contractData.subscription || contractData,
+            raw_data: {...(contractData.subscription||contractData),order_id},
           });
+          if(insertError) throw new Error("Falha ao registrar assinatura");
         }
         console.log(`[purchase-proxy-with-balance] Saved subscription ${subCode} for user ${user.id}`);
 
@@ -662,6 +652,7 @@ Deno.serve(async (req) => {
         }).eq("id", orderItems[0].id);
       }
 
+      await completeProxyClaim(supabaseAdmin,order_id,verified.product.id,"proxybr");
       console.log(`[purchase-proxy-with-balance] Complete for order ${order_id}`);
 
       return new Response(
@@ -706,7 +697,6 @@ Deno.serve(async (req) => {
       console.log(`Updating ProxyBR notes for ${subscriptionCode}: "${notes}"`);
       const updateResp = await proxyFetch(updateUrl, PROXYBR_API_KEY, "PUT", JSON.stringify({ notes }));
       const updateText = await updateResp.text();
-      console.log(`ProxyBR update-notes response [${updateResp.status}]: ${updateText.substring(0, 300)}`);
 
       if (!updateResp.ok) {
         return new Response(
@@ -1137,7 +1127,6 @@ Deno.serve(async (req) => {
         console.log(`ProxyBR API call: POST ${url}`);
         const contractResponse = await proxyFetch(url, PROXYBR_API_KEY, "POST", body);
         const contractText = await contractResponse.text();
-        console.log(`ProxyBR contract response [${contractResponse.status}]: ${contractText.substring(0, 500)}`);
 
         let contractData: any;
         try { contractData = JSON.parse(contractText); } catch { contractData = { raw: contractText }; }
@@ -1221,11 +1210,12 @@ Deno.serve(async (req) => {
         // 1. Find local subscription to get price and date info
         const { data: localSub } = await supabaseAdmin
           .from("subscriptions")
-          .select("id, user_id, product_id, end_date, raw_data")
+          .select("id, user_id, product_id, status,end_date,raw_data")
           .eq("name", params.subscriptionCode)
           .eq("type", "proxybr")
           .maybeSingle();
 
+        if(!localSub||proxyHeld(localSub)||(!callerAdmin&&localSub.user_id!==user.id)||!await activeProxyUser(supabaseAdmin,localSub.user_id)) return proxyError("Assinatura indisponível",403,corsHeaders);
         // GUARD: Prevent renewal if subscription has more than 7 days remaining
         if (localSub?.end_date) {
           const endDate = new Date(localSub.end_date);
@@ -1270,24 +1260,11 @@ Deno.serve(async (req) => {
 
         // Multiply by number of proxies in the subscription
         const renewalPrice = renewalUnitPrice * proxyCount;
+        if(!Number.isFinite(renewalPrice)||renewalPrice<=0) throw new Error("Preço de renovação não identificado");
         console.log(`Renewal price: R$ ${renewalUnitPrice} x ${proxyCount} proxies = R$ ${renewalPrice}`);
 
-        // 2. Check balance (but DON'T debit yet)
-        if (renewalPrice > 0) {
-          const { data: profile } = await supabaseAdmin
-            .from("profiles")
-            .select("balance")
-            .eq("user_id", subUserId)
-            .single();
-
-          const currentBalance = Number(profile?.balance || 0);
-          if (currentBalance < renewalPrice) {
-            return new Response(
-              JSON.stringify({ error: `Saldo insuficiente. Necessário: R$ ${renewalPrice.toFixed(2)}, disponível: R$ ${currentBalance.toFixed(2)}` }),
-              { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-            );
-          }
-        }
+        // Reserve once before any provider renewal. Failed/uncertain provider delivery remains pending support review.
+        const renewalOrderId=await reserveProxyRenewal(supabaseAdmin,{userId:subUserId,subscriptionId:localSub.id,observedEnd:localSub.end_date||null,proxyIndex:0,amount:Math.round(renewalPrice*100)/100});
 
         // Check if this is a Webshare-migrated subscription (transparent renewal without ProxyBR API)
         const isWebshareMigrated = rawDataForPrice?.provider === "webshare" || rawDataForPrice?.migrated_from_proxybr === true;
@@ -1295,65 +1272,13 @@ Deno.serve(async (req) => {
         if (isWebshareMigrated) {
           console.log(`[renew] Webshare-migrated subscription detected: ${params.subscriptionCode}. Renewing locally.`);
 
-          // Debit balance
-          if (renewalPrice > 0) {
-            const { data: freshProfile } = await supabaseAdmin
-              .from("profiles")
-              .select("balance")
-              .eq("user_id", subUserId)
-              .single();
-
-            const currentBalance = Number(freshProfile?.balance || 0);
-            const newBalance = currentBalance - renewalPrice;
-            await supabaseAdmin
-              .from("profiles")
-              .update({ balance: newBalance })
-              .eq("user_id", subUserId);
-
-            await supabaseAdmin.from("wallet_transactions").insert({
-              user_id: subUserId,
-              type: "purchase",
-              title: `Renovação Proxy - ${params.subscriptionCode}`,
-              amount: -renewalPrice,
-              balance_after: newBalance,
-              reference_id: localSub?.id || null,
-            });
-
-            // Create order record
-            const orderCode = `REN-${params.subscriptionCode}-${Date.now().toString(36).toUpperCase()}`;
-            const productName = rawDataForPrice?.product?.name || `Proxy ${params.subscriptionCode}`;
-
-            const { data: newOrder } = await supabaseAdmin.from("orders").insert({
-              user_id: subUserId,
-              code: orderCode,
-              subtotal: renewalPrice,
-              discount: 0,
-              total: renewalPrice,
-              status: "completed",
-              payment_method: "saldo",
-            }).select("id").single();
-
-            if (newOrder?.id) {
-              await supabaseAdmin.from("order_items").insert({
-                order_id: newOrder.id,
-                product_id: localSub?.product_id || null,
-                name: `Renovação - ${productName}`,
-                price: renewalPrice,
-                quantity: 1,
-                delivery_data: { subscription_code: params.subscriptionCode, type: "proxy_renewal" },
-              });
-            }
-
-            console.log(`[renew] Webshare: Debited R$ ${renewalPrice.toFixed(2)} from user ${subUserId}, order: ${orderCode}`);
-          }
-
           // Extend end_date by 30 days from current end_date (or from now if expired)
           const currentEnd = localSub?.end_date ? new Date(localSub.end_date) : new Date();
           const baseDate = currentEnd.getTime() > Date.now() ? currentEnd : new Date();
           const newEndDate = new Date(baseDate);
           newEndDate.setDate(newEndDate.getDate() + 30);
 
-          await supabaseAdmin
+          const {error:renewSaveError}=await supabaseAdmin
             .from("subscriptions")
             .update({
               status: "active",
@@ -1362,6 +1287,8 @@ Deno.serve(async (req) => {
             })
             .eq("name", params.subscriptionCode)
             .eq("type", "proxybr");
+          if(renewSaveError) throw new Error("Renovação em revisão pelo suporte");
+          await completeProxyRenewal(supabaseAdmin,renewalOrderId);
 
           console.log(`[renew] Webshare: Extended ${params.subscriptionCode} to ${newEndDate.toISOString()}`);
 
@@ -1376,7 +1303,6 @@ Deno.serve(async (req) => {
         console.log(`ProxyBR API call: POST ${renewUrl}`);
         const renewResp = await proxyFetch(renewUrl, PROXYBR_API_KEY, "POST");
         const renewText = await renewResp.text();
-        console.log(`ProxyBR renew response [${renewResp.status}]: ${renewText.substring(0, 500)}`);
 
         if (!renewResp.ok) {
           let renewError;
@@ -1397,7 +1323,7 @@ Deno.serve(async (req) => {
               .from("subscriptions")
               .select("raw_data")
               .in("type", ["proxybr", "webshare"])
-              .in("status", ["active", "expiring", "pending_renewal"]);
+              .or("status.in.(active,expiring,pending_renewal),raw_data->>security_hold.eq.true");
             
             const usedProxyIds = new Set(
               (assignedProxies || []).map((s: any) => String((s.raw_data as any)?.webshare_proxy_id)).filter(id => id !== "undefined" && id !== "null")
@@ -1424,52 +1350,6 @@ Deno.serve(async (req) => {
               );
             }
 
-            // Debit balance
-            if (renewalPrice > 0) {
-              const { data: freshProfile } = await supabaseAdmin
-                .from("profiles")
-                .select("balance")
-                .eq("user_id", subUserId)
-                .single();
-
-              const currentBalance = Number(freshProfile?.balance || 0);
-              const newBalance = currentBalance - renewalPrice;
-              await supabaseAdmin.from("profiles").update({ balance: newBalance }).eq("user_id", subUserId);
-
-              await supabaseAdmin.from("wallet_transactions").insert({
-                user_id: subUserId,
-                type: "purchase",
-                title: `Renovação Proxy - ${params.subscriptionCode}`,
-                amount: -renewalPrice,
-                balance_after: newBalance,
-                reference_id: localSub?.id || null,
-              });
-
-              const orderCode = `REN-${params.subscriptionCode}-${Date.now().toString(36).toUpperCase()}`;
-              const { data: newOrder } = await supabaseAdmin.from("orders").insert({
-                user_id: subUserId,
-                code: orderCode,
-                subtotal: renewalPrice,
-                discount: 0,
-                total: renewalPrice,
-                status: "completed",
-                payment_method: "saldo",
-              }).select("id").single();
-
-              if (newOrder?.id) {
-                await supabaseAdmin.from("order_items").insert({
-                  order_id: newOrder.id,
-                  product_id: localSub?.product_id || null,
-                  name: `Renovação Proxy (migrado Webshare) - ${params.subscriptionCode}`,
-                  price: renewalPrice,
-                  quantity: 1,
-                  delivery_data: { subscription_code: params.subscriptionCode, type: "proxy_renewal_migration" },
-                });
-              }
-
-              console.log(`[renew-fallback] Debited R$ ${renewalPrice.toFixed(2)} from user ${subUserId}`);
-            }
-
             // Extend end_date + migrate raw_data to Webshare
             const currentEnd = localSub?.end_date ? new Date(localSub.end_date) : new Date();
             const baseDate = currentEnd.getTime() > Date.now() ? currentEnd : new Date();
@@ -1481,7 +1361,7 @@ Deno.serve(async (req) => {
               Object.entries(existingRaw).filter(([key]) => key.startsWith("profile_tag"))
             );
 
-            await supabaseAdmin
+            const {error:fallbackSaveError}=await supabaseAdmin
               .from("subscriptions")
               .update({
                 status: "active",
@@ -1500,6 +1380,8 @@ Deno.serve(async (req) => {
                 },
               })
               .eq("id", localSub!.id);
+            if(fallbackSaveError) throw new Error("Renovação em revisão pelo suporte");
+            await completeProxyRenewal(supabaseAdmin,renewalOrderId);
 
             console.log(`[renew-fallback] Migrated ${params.subscriptionCode} to Webshare proxy ${availableProxy.proxy_address}:${availableProxy.port}, extended to ${newEndDate.toISOString()}`);
 
@@ -1518,59 +1400,6 @@ Deno.serve(async (req) => {
 
         let renewData;
         try { renewData = JSON.parse(renewText); } catch { renewData = { raw: renewText }; }
-
-        // 4. API succeeded — NOW debit balance and create records
-        if (renewalPrice > 0) {
-          const { data: freshProfile } = await supabaseAdmin
-            .from("profiles")
-            .select("balance")
-            .eq("user_id", subUserId)
-            .single();
-
-          const currentBalance = Number(freshProfile?.balance || 0);
-          const newBalance = currentBalance - renewalPrice;
-          await supabaseAdmin
-            .from("profiles")
-            .update({ balance: newBalance })
-            .eq("user_id", subUserId);
-
-          await supabaseAdmin.from("wallet_transactions").insert({
-            user_id: subUserId,
-            type: "purchase",
-            title: `Renovação Proxy - ${params.subscriptionCode}`,
-            amount: -renewalPrice,
-            balance_after: newBalance,
-            reference_id: localSub?.id || null,
-          });
-
-          // Create order record so renewal appears in financial reports
-          const orderCode = `REN-${params.subscriptionCode}-${Date.now().toString(36).toUpperCase()}`;
-          const rawData = localSub?.raw_data as Record<string, any> || {};
-          const productName = rawData?.product?.name || `Proxy ${params.subscriptionCode}`;
-
-          const { data: newOrder } = await supabaseAdmin.from("orders").insert({
-            user_id: subUserId,
-            code: orderCode,
-            subtotal: renewalPrice,
-            discount: 0,
-            total: renewalPrice,
-            status: "completed",
-            payment_method: "saldo",
-          }).select("id").single();
-
-          if (newOrder?.id) {
-            await supabaseAdmin.from("order_items").insert({
-              order_id: newOrder.id,
-              product_id: localSub?.product_id || null,
-              name: `Renovação - ${productName}`,
-              price: renewalPrice,
-              quantity: 1,
-              delivery_data: { subscription_code: params.subscriptionCode, type: "proxy_renewal" },
-            });
-          }
-
-          console.log(`Debited R$ ${renewalPrice.toFixed(2)} from user ${subUserId} for renewal of ${params.subscriptionCode}, order: ${orderCode}`);
-        }
 
         // 5. Update local subscription with fresh data from API
         try {
@@ -1597,7 +1426,7 @@ Deno.serve(async (req) => {
             const renewPrevRaw = (renewSub?.raw_data || {}) as Record<string, any>;
             const renewProfileTags = Object.fromEntries(Object.entries(renewPrevRaw).filter(([k]) => k.startsWith("profile_tag")));
             const renewMerged = { ...freshData, ...renewProfileTags };
-            await supabaseAdmin
+            const {error:providerRenewSaveError}=await supabaseAdmin
               .from("subscriptions")
               .update({
                 raw_data: renewMerged,
@@ -1607,10 +1436,12 @@ Deno.serve(async (req) => {
               })
               .eq("name", params.subscriptionCode)
               .eq("type", "proxybr");
+            if(providerRenewSaveError) throw new Error("Renovação em revisão pelo suporte");
+            await completeProxyRenewal(supabaseAdmin,renewalOrderId);
             console.log(`Renewal: local DB updated for ${params.subscriptionCode}, new end_date: ${newEndDate}`);
-          }
+          } else { throw new Error("Fornecedor não confirmou os detalhes da renovação"); }
         } catch (e: any) {
-          console.warn(`Renewal: failed to update local DB after renewal: ${e.message}`);
+          throw new Error("Renovação registrada; atualização da assinatura pendente. Contate o suporte.");
         }
 
         return new Response(
@@ -1638,9 +1469,8 @@ Deno.serve(async (req) => {
           .eq("type", "proxybr")
           .maybeSingle();
 
-        if (localSubError) {
-          console.error(`Exchange: local subscription lookup failed: ${localSubError.message}`);
-        }
+        if(localSubError||!eligibleProxySubscription(localSub)||(!callerAdmin&&localSub.user_id!==user.id)) return proxyError("Assinatura indisponível",403,corsHeaders);
+        if(proxyIndex!==null&&(!Array.isArray(localSub.raw_data?.proxies?.data)||proxyIndex>=localSub.raw_data.proxies.data.length)) throw new Error("Índice de proxy inválido");
 
         const localRaw = (localSub?.raw_data || {}) as Record<string, any>;
 
@@ -1749,7 +1579,7 @@ Deno.serve(async (req) => {
               .from("subscriptions")
               .select("raw_data")
               .in("type", ["webshare", "proxybr"])
-              .in("status", ["active", "expiring", "pending_renewal"]);
+              .or("status.in.(active,expiring,pending_renewal),raw_data->>security_hold.eq.true");
             const assignedIds = new Set((allActiveSubs || []).map((s: any) => String((s.raw_data as any)?.webshare_proxy_id)).filter(id => id !== "undefined" && id !== "null"));
 
             for (const p of results) {
@@ -1766,7 +1596,7 @@ Deno.serve(async (req) => {
             .from("subscriptions")
             .select("id, raw_data")
             .in("type", ["webshare", "proxybr"])
-            .in("status", ["active", "expiring"]);
+            .or("status.in.(active,expiring),raw_data->>security_hold.eq.true");
 
           const assignedIds = new Set<string>();
           for (const sub of (allActiveSubs || [])) {
@@ -1825,34 +1655,18 @@ Deno.serve(async (req) => {
         const subDetailResp = await proxyFetch(subDetailUrl, PROXYBR_API_KEY);
         const subDetailText = await subDetailResp.text();
 
-        let freshProxyId = params.proxy_id;
-        if (subDetailResp.ok) {
-          try {
-            const subDetail = JSON.parse(subDetailText);
-            const proxies = subDetail?.proxies?.data || [];
-            const targetIndex = proxyIndex !== null ? proxyIndex : 0;
-            if (proxies.length > targetIndex) {
-              freshProxyId = proxies[targetIndex].id;
-            } else if (proxies.length === 1) {
-              freshProxyId = proxies[0].id;
-            } else if (proxies.length > 0) {
-              freshProxyId = proxies[0].id;
-            }
-            console.log(`Exchange proxy: fresh proxy_id=${freshProxyId} (client sent=${params.proxy_id || 'none'})`);
-          } catch (e) {
-            console.warn(`Failed to parse subscription detail, using client proxy_id: ${params.proxy_id}`);
-          }
-        } else {
-          console.warn(`Failed to fetch subscription detail [${subDetailResp.status}], using client proxy_id: ${params.proxy_id}`);
-        }
-
+        if(!subDetailResp.ok) throw new Error("Não foi possível confirmar o proxy vinculado");
+        const subDetail=JSON.parse(subDetailText);
+        const proxies=subDetail?.proxies?.data||[];
+        const targetIndex=proxyIndex!==null?proxyIndex:0;
+        const freshProxyId=proxies[targetIndex]?.id;
+        if(!freshProxyId || (params.proxy_id&&String(params.proxy_id)!==String(freshProxyId))) throw new Error("Proxy não corresponde à assinatura");
         url = `${PROXYBR_BASE}/subscriptions/${encodedCode}/exchange-proxy`;
         method = "PUT";
         body = freshProxyId ? JSON.stringify({ proxy_id: freshProxyId }) : JSON.stringify({});
         console.log(`ProxyBR API call: ${method} ${url}`);
         const exchangeResp = await proxyFetch(url, PROXYBR_API_KEY, method, body);
         const exchangeText = await exchangeResp.text();
-        console.log(`ProxyBR response [${exchangeResp.status}]: ${exchangeText.substring(0, 500)}`);
 
         let exchangeData;
         try { exchangeData = JSON.parse(exchangeText); } catch { exchangeData = { raw: exchangeText }; }
@@ -1901,7 +1715,6 @@ Deno.serve(async (req) => {
 
     const response = await proxyFetch(url, PROXYBR_API_KEY, method, body);
     const responseText = await response.text();
-    console.log(`ProxyBR response [${response.status}]: ${responseText.substring(0, 500)}`);
 
     let data;
     try {
