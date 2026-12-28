@@ -35,6 +35,26 @@ ALTER TABLE public.checkout_payment_quotes ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.checkout_payment_quotes FROM PUBLIC,anon,authenticated;
 GRANT SELECT, INSERT ON public.checkout_payment_quotes TO service_role;
 
+-- Customer self-service never changes suspension or internal department authority.
+CREATE OR REPLACE FUNCTION public.guard_profile_security_status()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path=public,pg_temp AS $$
+BEGIN
+  IF current_user NOT IN ('authenticated','anon') OR public.is_staff(auth.uid()) THEN RETURN NEW; END IF;
+  IF TG_OP='INSERT' THEN
+    IF NEW.status IS DISTINCT FROM 'active' OR NEW.department IS NOT NULL THEN
+      RAISE EXCEPTION 'Status e setor são gerenciados pela equipe' USING ERRCODE='42501';
+    END IF;
+  ELSE
+    IF NEW.status IS DISTINCT FROM OLD.status OR NEW.department IS DISTINCT FROM OLD.department THEN
+      RAISE EXCEPTION 'Status e setor são gerenciados pela equipe' USING ERRCODE='42501';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.guard_profile_security_status() FROM PUBLIC;
+DROP TRIGGER IF EXISTS trg_guard_profile_security_status ON public.profiles;
+CREATE TRIGGER trg_guard_profile_security_status BEFORE INSERT OR UPDATE ON public.profiles FOR EACH ROW EXECUTE FUNCTION public.guard_profile_security_status();
+
 -- Lock the order and validate the amount against the actual catalog, line items and coupon.
 -- Server-only: caller identity is obtained by the gateway / atomic wallet function.
 CREATE OR REPLACE FUNCTION public.finance_assert_order_total(p_user uuid,p_order uuid,p_amount numeric)
@@ -305,7 +325,7 @@ BEGIN
     credits:=coalesce(r.balance_credits,0)+p_amount;
     UPDATE public.resellers SET balance_credits=credits,updated_at=now() WHERE id=r.id;
     INSERT INTO public.reseller_credit_ledger(reseller_id,type,amount,balance_after,reference_id,description)
-      VALUES(r.id,'recharge',p_amount,credits,pay.id::text,'Recarga convertida em créditos de revenda');
+      VALUES(r.id,'recharge',p_amount,credits,pay.id,'Recarga convertida em créditos de revenda');
     UPDATE public.profiles SET balance=p.balance WHERE user_id=pay.user_id;
     INSERT INTO public.wallet_transactions(user_id,type,title,amount,balance_after,reference_id)
       VALUES(pay.user_id,'debit','Conversão em créditos de revenda',-p_amount,p.balance,pay.id::text);
