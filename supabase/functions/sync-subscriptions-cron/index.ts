@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { adminProxyAuthorized, proxyError } from "../_shared/proxy-security.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -71,13 +72,16 @@ Deno.serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
     );
 
+    if(req.method!=="POST"||!await adminProxyAuthorized(req,supabaseAdmin)) return proxyError("Acesso negado",403,corsHeaders);
+
     // Cleanup cancelled subscriptions
     if (bodyAction === "cleanup-cancelled") {
       const { count, error } = await supabaseAdmin
         .from("subscriptions")
         .delete({ count: "exact" })
         .eq("type", "proxybr")
-        .eq("status", "cancelled");
+        .eq("status", "cancelled")
+        .or("raw_data->>security_hold.is.null,raw_data->>security_hold.neq.true");
       if (error) throw new Error(`Cleanup error: ${error.message}`);
       return new Response(
         JSON.stringify({ deleted: count, message: `Removed ${count} cancelled subscriptions` }),
