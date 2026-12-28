@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import ClientAccountPreviewModal from "@/components/admin/ClientAccountPreviewModal";
 import { toast } from "sonner";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -74,7 +75,8 @@ export default function ResellerClientes() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<FilterType>("all");
   const [page, setPage] = useState(1);
-  const [impersonating, setImpersonating] = useState<string | null>(null);
+  const impersonating = null; // Consulta somente leitura, sem sessão de cliente.
+  const [previewTarget, setPreviewTarget] = useState<string | null>(null);
   const [walletTarget, setWalletTarget] = useState<Client | null>(null);
   const [walletOp, setWalletOp] = useState<"credit" | "debit">("credit");
   const [walletAmount, setWalletAmount] = useState("");
@@ -136,34 +138,7 @@ export default function ResellerClientes() {
 
   useEffect(() => setPage(1), [q, filter]);
 
-  const impersonate = async (userId: string) => {
-    setImpersonating(userId);
-    try {
-      const newWin = window.open("about:blank", "_blank");
-      const { data: { session } } = await supabase.auth.getSession();
-      const res = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/impersonate-user`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session?.access_token}`,
-            apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-          },
-          body: JSON.stringify({ target_user_id: userId, admin_origin: window.location.origin }),
-        }
-      );
-      const result = await res.json();
-      if (!res.ok) throw new Error(result.error || "Erro ao acessar conta");
-      if (newWin) newWin.location.href = result.url;
-      else window.open(result.url, "_blank");
-      toast.success("Conta do cliente aberta em nova aba");
-    } catch (e: any) {
-      toast.error(e.message || "Erro ao acessar conta");
-    } finally {
-      setImpersonating(null);
-    }
-  };
+  const impersonate = (userId: string) => setPreviewTarget(userId);
 
   const openWallet = (c: Client, op: "credit" | "debit") => {
     setWalletTarget(c);
@@ -587,6 +562,7 @@ export default function ResellerClientes() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {previewTarget && <ClientAccountPreviewModal key={previewTarget} targetUserId={previewTarget} onClose={() => setPreviewTarget(null)} />}
     </div>
   );
 }
@@ -628,5 +604,6 @@ function FilterChip({
     >
       {children}
     </button>
+
   );
 }

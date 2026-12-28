@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { readImpersonationContext, matchesImpersonationTarget } from "@/lib/impersonation-context";
 
 const MAIN_HOSTS = [
   "fbflix.com.br",
@@ -20,7 +21,7 @@ const isResellerHostSync = (): boolean => {
 };
 
 const readCachedBranding = (): ResellerBranding | null => {
-  if (typeof window === "undefined") return null;
+  if (typeof window === "undefined" || readImpersonationContext().active) return null;
   try {
     const host = window.location.hostname.toLowerCase();
     const raw = window.localStorage.getItem(CACHE_PREFIX + host);
@@ -32,7 +33,7 @@ const readCachedBranding = (): ResellerBranding | null => {
 };
 
 const writeCachedBranding = (b: ResellerBranding) => {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || readImpersonationContext().active) return;
   try {
     const host = window.location.hostname.toLowerCase();
     window.localStorage.setItem(CACHE_PREFIX + host, JSON.stringify(b));
@@ -89,7 +90,8 @@ export function useResellerBranding() {
     }
     const host = window.location.hostname.toLowerCase();
     const urlSlug = getSlugFromUrl();
-    if (!urlSlug && (
+    const context = readImpersonationContext();
+    if (!context.active && !urlSlug && (
       MAIN_HOSTS.includes(host) ||
       host.endsWith(".lovableproject.com") ||
       host.endsWith(".lovable.app")
@@ -102,6 +104,14 @@ export function useResellerBranding() {
     (async () => {
       try {
         let slug: string | null = urlSlug;
+        if (context.active) {
+          const { data: { user }, error } = await supabase.auth.getUser();
+          if (error || !matchesImpersonationTarget(context, user?.id)) return;
+          const { data: bindingData, error: bindingError } = await supabase.rpc("get_my_reseller_binding" as any);
+          const binding = Array.isArray(bindingData) ? bindingData[0] : bindingData;
+          if (bindingError || !binding?.slug || binding.is_owner) return;
+          slug = binding.slug;
+        }
         if (!slug) {
           const { data } = await withTimeout(
             supabase.rpc("get_reseller_slug_by_domain", { _domain: host }),
