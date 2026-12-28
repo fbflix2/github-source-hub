@@ -48,6 +48,7 @@ export default function AdminClientes() {
   const [currentPage, setCurrentPage] = useState(1);
   const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [impersonating, setImpersonating] = useState<string | null>(null);
   const [previewTarget, setPreviewTarget] = useState<string | null>(null);
   const [editClient, setEditClient] = useState<Client | null>(null);
@@ -76,49 +77,59 @@ export default function AdminClientes() {
 
   const fetchClients = async () => {
     setLoading(true);
+    setLoadError(false);
 
-    // Fetch ALL profiles by paginating (Supabase default limit is 1000)
-    let allProfiles: any[] = [];
-    let from = 0;
-    const pageSize = 1000;
-    let hasMore = true;
-    while (hasMore) {
-      const { data, error } = await supabase
-        .from("profiles")
-        .select(canViewFinance ? "*" : "id,user_id,full_name,email,phone,status,avatar_url,created_at,first_login_at,cpf,birth_date,rua,numero,bairro,cidade,estado,cep")
-        .order("created_at", { ascending: false })
-        .range(from, from + pageSize - 1);
-      if (error || !data || data.length === 0) {
-        hasMore = false;
-      } else {
-        allProfiles = allProfiles.concat(data);
-        from += pageSize;
-        if (data.length < pageSize) hasMore = false;
-      }
-    }
-
-    const { data: activeSubs } = await supabase
-      .from("subscriptions")
-      .select("user_id, status")
-      .eq("status", "active");
-
-    const activeSubUserIds = new Set((activeSubs || []).map(s => s.user_id));
-
-    // Also count Safe BM vaults and Scale Pro clients as "assinantes"
-    const [{ data: safeBmActive }, { data: ctActive }] = await Promise.all([
-      supabase.from("safe_bm_vaults").select("user_id").eq("status", "active"),
-      supabase.from("ct_clients").select("user_id").eq("status", "ativo"),
-    ]);
-    (safeBmActive || []).forEach((r: any) => r.user_id && activeSubUserIds.add(r.user_id));
-    (ctActive || []).forEach((r: any) => r.user_id && activeSubUserIds.add(r.user_id));
-
-    // Fetch all Auth users, including accounts that do not yet have a profile
-    const authUsers = new Map<string, { email: string; created_at: string }>();
     try {
+      // Fetch ALL profiles by paginating (Supabase default limit is 1000)
+      let allProfiles: any[] = [];
+      let from = 0;
+      const pageSize = 1000;
+      let hasMore = true;
+      while (hasMore) {
+        const { data, error } = await supabase
+          .from("profiles")
+          .select(canViewFinance
+            ? "id,user_id,full_name,phone,balance,status,avatar_url,created_at,first_login_at,cpf,birth_date,rua,numero,bairro,cidade,estado,cep"
+            : "id,user_id,full_name,phone,status,avatar_url,created_at,first_login_at,cpf,birth_date,rua,numero,bairro,cidade,estado,cep")
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .range(from, from + pageSize - 1);
+        if (error) throw error;
+        if (!data) throw new Error("Consulta de perfis indisponível");
+        if (data.length === 0) {
+          hasMore = false;
+        } else {
+          allProfiles = allProfiles.concat(data);
+          from += pageSize;
+          if (data.length < pageSize) hasMore = false;
+        }
+      }
+
+      const { data: activeSubs, error: activeSubsError } = await supabase
+        .from("subscriptions")
+        .select("user_id, status")
+        .eq("status", "active");
+
+      if (activeSubsError || !activeSubs) throw activeSubsError || new Error("Consulta de assinaturas indisponível");
+      const activeSubUserIds = new Set(activeSubs.map(s => s.user_id));
+
+      // Also count Safe BM vaults and Scale Pro clients as "assinantes"
+      const [{ data: safeBmActive, error: safeBmError }, { data: ctActive, error: ctError }] = await Promise.all([
+        supabase.from("safe_bm_vaults").select("user_id").eq("status", "active"),
+        supabase.from("ct_clients").select("user_id").eq("status", "ativo"),
+      ]);
+      if (safeBmError || ctError || !safeBmActive || !ctActive) throw safeBmError || ctError || new Error("Consulta de assinaturas adicionais indisponível");
+      safeBmActive.forEach((r: any) => r.user_id && activeSubUserIds.add(r.user_id));
+      ctActive.forEach((r: any) => r.user_id && activeSubUserIds.add(r.user_id));
+
+      // Fetch all Auth users, including accounts that do not yet have a profile
+      const authUsers = new Map<string, { email: string; created_at: string }>();
       const { data, error } = await supabase.functions.invoke("list-user-emails", { body: {} });
       if (error) throw error;
-      const payload = data || {};
-      const rawUsers = Array.isArray(payload) ? payload : (payload.users || payload.emails || []);
+      if (!data || data.error) throw new Error("Consulta de usuários indisponível");
+      const payload = data;
+      const rawUsers = Array.isArray(payload) ? payload : (payload.users ?? payload.emails);
+      if (!rawUsers || typeof rawUsers !== "object") throw new Error("Resposta de usuários inválida");
       if (Array.isArray(rawUsers)) {
         rawUsers.forEach((user: any) => {
           const userId = user.user_id || user.id;
@@ -131,93 +142,98 @@ export default function AdminClientes() {
           if (email) authUsers.set(userId, { email, created_at: value?.created_at || new Date().toISOString() });
         });
       }
-    } catch (e) {
-      console.error("Failed to fetch Auth users:", e);
-    }
 
-    // Build client list from profiles and merge Auth users without profiles
-    const profileUserIds = new Set(allProfiles.map((p) => p.user_id));
-    const clientList: Client[] = allProfiles.map((p) => {
-      const isComplete = !!(
-        p.full_name && p.cpf && p.birth_date &&
-        p.rua && p.numero && p.bairro && p.cidade && p.estado &&
-        p.cep && p.phone
-      );
-      return {
-        id: p.id,
-        user_id: p.user_id,
-        full_name: p.full_name,
-        email: authUsers.get(p.user_id)?.email || p.email || "",
-        phone: p.phone,
-        balance: canViewFinance ? p.balance ?? 0 : 0,
-        status: p.status ?? "active",
-        avatar_url: p.avatar_url,
-        created_at: p.created_at,
-        has_active_subscription: activeSubUserIds.has(p.user_id),
-        profile_complete: isComplete,
-        first_login_at: p.first_login_at,
-      };
-    });
-
-    authUsers.forEach((authUser, userId) => {
-      if (profileUserIds.has(userId)) return;
-      clientList.push({
-        id: `auth-${userId}`,
-        user_id: userId,
-        full_name: "Cadastro incompleto",
-        email: authUser.email,
-        phone: null,
-        balance: 0,
-        status: "active",
-        avatar_url: null,
-        created_at: authUser.created_at,
-        has_active_subscription: activeSubUserIds.has(userId),
-        profile_complete: false,
-        first_login_at: null,
+      // Build client list from profiles and merge Auth users without profiles
+      const profileUserIds = new Set(allProfiles.map((p) => p.user_id));
+      const clientList: Client[] = allProfiles.map((p) => {
+        const isComplete = !!(
+          p.full_name && p.cpf && p.birth_date &&
+          p.rua && p.numero && p.bairro && p.cidade && p.estado &&
+          p.cep && p.phone
+        );
+        return {
+          id: p.id,
+          user_id: p.user_id,
+          full_name: p.full_name,
+          email: authUsers.get(p.user_id)?.email || "",
+          phone: p.phone,
+          balance: canViewFinance ? p.balance ?? 0 : 0,
+          status: p.status ?? "active",
+          avatar_url: p.avatar_url,
+          created_at: p.created_at,
+          has_active_subscription: activeSubUserIds.has(p.user_id),
+          profile_complete: isComplete,
+          first_login_at: p.first_login_at,
+        };
       });
-    });
 
-    setClients(clientList);
-    const loggedInClients = clientList.filter(c => c.first_login_at);
-    setTotalClients(loggedInClients.length);
-    setTotalInBase(clientList.length);
-    setClientsWithBalance(clientList.filter(c => c.balance > 0).length);
-    setActiveSubscriptions((activeSubs || []).length);
+      authUsers.forEach((authUser, userId) => {
+        if (profileUserIds.has(userId)) return;
+        clientList.push({
+          id: `auth-${userId}`,
+          user_id: userId,
+          full_name: null,
+          email: authUser.email,
+          phone: null,
+          balance: 0,
+          status: "active",
+          avatar_url: null,
+          created_at: authUser.created_at,
+          has_active_subscription: activeSubUserIds.has(userId),
+          profile_complete: false,
+          first_login_at: null,
+        });
+      });
 
-    // Fetch orders from last 30 days for active clients metric
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    const { data: recentOrdData } = await supabase
-      .from("orders")
-      .select(canViewFinance ? "user_id, total, status" : "user_id, status")
-      .in("status", ["completed", "delivered"])
-      .gte("created_at", thirtyDaysAgo.toISOString());
+      const loggedInClients = clientList.filter(c => c.first_login_at);
 
-    const recent = recentOrdData || [];
-    setRecentOrders(recent.map(o => ({ user_id: o.user_id, total: canViewFinance ? Number((o as any).total) : 0 })));
-    const activeUserIds = new Set(recent.map(o => o.user_id));
-    setActiveClients(activeUserIds.size);
-
-    // Build order code -> user_id map for search by order number
-    const codeMap: Record<string, string[]> = {};
-    let ordFrom = 0;
-    let ordHasMore = true;
-    while (ordHasMore) {
-      const { data: ordBatch } = await supabase
+      // Fetch orders from last 30 days for active clients metric
+      const thirtyDaysAgo = new Date();
+      thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+      const { data: recentOrdData, error: recentOrdersError } = await supabase
         .from("orders")
-        .select("code, user_id")
-        .range(ordFrom, ordFrom + 999);
-      if (!ordBatch || ordBatch.length === 0) { ordHasMore = false; break; }
-      for (const o of ordBatch) {
-        if (!codeMap[o.user_id]) codeMap[o.user_id] = [];
-        codeMap[o.user_id].push(o.code.toLowerCase());
-      }
-      ordFrom += 1000;
-      if (ordBatch.length < 1000) ordHasMore = false;
-    }
-    setOrderCodeMap(codeMap);
+        .select(canViewFinance ? "user_id, total, status" : "user_id, status")
+        .in("status", ["completed", "delivered"])
+        .gte("created_at", thirtyDaysAgo.toISOString());
 
-    setLoading(false);
+      if (recentOrdersError || !recentOrdData) throw recentOrdersError || new Error("Consulta de pedidos indisponível");
+      const recent = recentOrdData;
+      const activeUserIds = new Set(recent.map(o => o.user_id));
+
+      // Build order code -> user_id map for search by order number
+      const codeMap: Record<string, string[]> = {};
+      let ordFrom = 0;
+      let ordHasMore = true;
+      while (ordHasMore) {
+        const { data: ordBatch, error: orderBatchError } = await supabase
+          .from("orders")
+          .select("code, user_id")
+          .range(ordFrom, ordFrom + 999);
+        if (orderBatchError || !ordBatch) throw orderBatchError || new Error("Consulta de pedidos indisponível");
+        if (ordBatch.length === 0) { ordHasMore = false; break; }
+        for (const o of ordBatch) {
+          if (!codeMap[o.user_id]) codeMap[o.user_id] = [];
+          codeMap[o.user_id].push(o.code.toLowerCase());
+        }
+        ordFrom += 1000;
+        if (ordBatch.length < 1000) ordHasMore = false;
+      }
+      // Publish the complete snapshot together, never a partial list as an incomplete cadastro.
+      setClients(clientList);
+      setTotalClients(loggedInClients.length);
+      setTotalInBase(clientList.length);
+      setClientsWithBalance(clientList.filter(c => c.balance > 0).length);
+      setActiveSubscriptions(activeSubs.length);
+      setRecentOrders(recent.map(o => ({ user_id: o.user_id, total: canViewFinance ? Number((o as any).total) : 0 })));
+      setActiveClients(activeUserIds.size);
+      setOrderCodeMap(codeMap);
+    } catch (error) {
+      console.error("Failed to fetch admin client list:", error);
+      setLoadError(true);
+      toast.error("Não foi possível carregar a base de clientes. Tente novamente.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   const formatCurrency = (value: number) => {
@@ -357,10 +373,10 @@ export default function AdminClientes() {
             <div className="flex flex-col gap-1">
               <p className="text-white/60 text-xs font-medium uppercase tracking-wider">Total de Clientes</p>
               <h3 className="text-2xl font-black text-white group-hover:text-primary transition-colors">
-                {loading ? "..." : totalClients.toLocaleString("pt-BR")}
+                {loadError ? "—" : loading ? "..." : totalClients.toLocaleString("pt-BR")}
               </h3>
               <p className="text-white/40 text-[10px]">
-                {loading ? "" : `${totalInBase.toLocaleString("pt-BR")} na base`}
+                {loadError ? "Dados indisponíveis" : loading ? "" : `${totalInBase.toLocaleString("pt-BR")} na base`}
               </p>
             </div>
             <div className="size-11 rounded-full bg-white/5 flex items-center justify-center border border-white/10">
@@ -372,7 +388,7 @@ export default function AdminClientes() {
             <div className="flex flex-col gap-1">
               <p className="text-white/60 text-xs font-medium uppercase tracking-wider">Clientes com Saldo</p>
               <h3 className="text-2xl font-black text-white group-hover:text-primary transition-colors">
-                {loading ? "..." : clientsWithBalance}
+                {loadError ? "—" : loading ? "..." : clientsWithBalance}
               </h3>
             </div>
             <div className="size-11 rounded-full bg-white/5 flex items-center justify-center border border-white/10">
@@ -384,7 +400,7 @@ export default function AdminClientes() {
             <div className="flex flex-col gap-1">
               <p className="text-white/60 text-xs font-medium uppercase tracking-wider">Assinaturas Ativas</p>
               <h3 className="text-2xl font-black text-white group-hover:text-primary transition-colors">
-                {loading ? "..." : activeSubscriptions}
+                {loadError ? "—" : loading ? "..." : activeSubscriptions}
               </h3>
             </div>
             <div className="size-11 rounded-full bg-white/5 flex items-center justify-center border border-white/10">
@@ -399,7 +415,7 @@ export default function AdminClientes() {
             <div className="flex flex-col gap-1">
               <p className="text-white/60 text-xs font-medium uppercase tracking-wider">Clientes Ativos</p>
               <h3 className="text-2xl font-black text-white group-hover:text-primary transition-colors">
-                {loading ? "..." : activeClients}
+                {loadError ? "—" : loading ? "..." : activeClients}
               </h3>
             </div>
             <div className="size-11 rounded-full bg-white/5 flex items-center justify-center border border-white/10">
@@ -467,6 +483,13 @@ export default function AdminClientes() {
       {loading ? (
         <div className="flex items-center justify-center py-20">
           <Loader2 className="w-8 h-8 animate-spin text-primary" />
+        </div>
+      ) : loadError ? (
+        <div role="alert" className="text-center py-20">
+          <AlertTriangle className="w-10 h-10 text-amber-300 mx-auto mb-3" />
+          <p className="text-white font-semibold">Não foi possível carregar os dados dos clientes.</p>
+          <p className="text-white/60 text-sm mt-2">Nenhum cadastro foi alterado. Tente carregar a lista novamente.</p>
+          <Button onClick={fetchClients} className="mt-4">Tentar novamente</Button>
         </div>
       ) : paginated.length === 0 ? (
         <div className="text-center py-20">
@@ -656,7 +679,7 @@ export default function AdminClientes() {
       </div>
 
       {/* Pagination */}
-      {totalPages > 1 && (
+      {!loading && !loadError && totalPages > 1 && (
         <div className="fixed bottom-24 md:bottom-6 left-1/2 -translate-x-1/2 z-40">
           <div className="bg-[rgba(30,15,15,0.4)] backdrop-blur-xl border border-white/[0.08] px-4 py-2 rounded-full flex items-center gap-4 shadow-2xl shadow-black/80">
             <button
