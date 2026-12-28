@@ -186,6 +186,7 @@ export default function AdminPedidos() {
   const [pixRefundOpen,setPixRefundOpen]=useState(false);
   const [pixRefundData,setPixRefundData]=useState<any>(null);
   const [pixRefundBusy,setPixRefundBusy]=useState(false);
+  const [pixRefundSubmitted,setPixRefundSubmitted]=useState(false);
   const [exchangeItem, setExchangeItem] = useState<{ order_item_id: string; product_id: string | null; product_name: string; price: number; stock_item_id: string | null } | null>(null);
 
   useEffect(() => {
@@ -207,18 +208,28 @@ export default function AdminPedidos() {
     };
   }, []);
 
-  async function handlePixRefund(mode: "preview"|"execute"|"check") {
-    if(!selectedOrder) return;
+  async function handlePixRefund(mode: "preview"|"execute"|"check", silent = false) {
+    if(!selectedOrder || pixRefundBusy || (mode==="execute" && pixRefundSubmitted)) return;
+    if(mode==="execute")setPixRefundSubmitted(true);
     setPixRefundBusy(true);
     try{
       const {data,error}=await supabase.functions.invoke("openpix-order-refund",{body:{mode,order_id:selectedOrder.id,
         ...(mode==="execute"?{expected_amount_cents:pixRefundData?.amount_cents,confirm_code:pixRefundData?.code}:{})}});
       if(error||!data?.success) throw new Error(data?.error||error?.message||"Não foi possível consultar a devolução");
       setPixRefundData(data);
-      if(mode==="execute"||mode==="check"){toast.success(data.status==="confirmed"?"Devolução Pix confirmada pela OpenPix":"Estado da devolução atualizado"); fetchOrders();}
-    }catch(e:any){toast.error(e?.message||"Falha ao consultar a OpenPix");}
+      if(data.status!=="not_started")setPixRefundSubmitted(true);
+      if(!silent&&(mode==="execute"||mode==="check")){toast.success(data.status==="confirmed"?"Devolução Pix confirmada pela OpenPix":"Estado da devolução atualizado"); fetchOrders();}
+    }catch(e:any){if(!silent)toast.error(e?.message||"Falha ao consultar a OpenPix");}
     finally{setPixRefundBusy(false);}
   }
+
+  useEffect(()=>{
+    if(!pixRefundOpen||!selectedOrder||(!pixRefundSubmitted&&!pixRefundData)||pixRefundBusy)return;
+    if(pixRefundData?.status==="not_started"&&!pixRefundSubmitted)return;
+    if(pixRefundData?.status==="confirmed"&&pixRefundData?.notice_status==="sent")return;
+    const timer=setInterval(()=>{if(document.visibilityState==="visible")void handlePixRefund("check",true);},30000);
+    return ()=>clearInterval(timer);
+  },[pixRefundOpen,selectedOrder?.id,pixRefundSubmitted,pixRefundData?.status,pixRefundData?.notice_status,pixRefundBusy]);
 
   async function handleRefundOrder() {
     if (!selectedOrder) return;
@@ -816,7 +827,7 @@ export default function AdminPedidos() {
               </div>
 
               {selectedOrder.payment_method === "pix" && ["completed","refund_pending","refunded"].includes(selectedOrder.status) && (
-                <div className="border-t border-border pt-4"><Button variant="outline" className="w-full" onClick={()=>{setPixRefundData(null);setPixRefundOpen(true);void handlePixRefund("preview");}}><Undo2 className="w-4 h-4 mr-2" /> Devolver Pix pela OpenPix / consultar</Button></div>
+                <div className="border-t border-border pt-4"><Button variant="outline" className="w-full" onClick={()=>{setPixRefundData(null);setPixRefundSubmitted(false);setPixRefundOpen(true);void handlePixRefund("preview");}}><Undo2 className="w-4 h-4 mr-2" /> Devolver Pix pela OpenPix / consultar</Button></div>
               )}
               {!["refunded", "cancelled","refund_pending"].includes(selectedOrder.status) && (
                 <div className="border-t border-border pt-4">
@@ -843,11 +854,26 @@ export default function AdminPedidos() {
           <DialogHeader><DialogTitle>Devolução Pix pela OpenPix</DialogTitle></DialogHeader>
           <div className="space-y-4 text-sm">
             <p>Devolve ao pagador original, sem creditar a carteira da FBFLIX. A devolução é irreversível após confirmação. Os produtos permanecem bloqueados e o estoque precisa ser conferido antes de nova venda.</p>
-            {pixRefundData&&<><p>Pedido <strong>{pixRefundData.code}</strong> — R$ {(pixRefundData.amount_cents/100).toFixed(2).replace(".",",")}</p><p>Situação: <strong>{{not_started:"Disponível para devolução",reserved:"Solicitação reservada",processing:"Em processamento",unknown:"Aguardando conciliação",confirmed:"Confirmado",failed:"Não confirmado",IN_PROCESSING:"Em processamento",CONFIRMED:"Confirmado"}[pixRefundData.status as string] || pixRefundData.status}</strong></p>
+            {pixRefundData&&<><p className="font-medium">Pedido <strong>{pixRefundData.code}</strong> — R$ {(pixRefundData.amount_cents/100).toFixed(2).replace(".",",")}</p>
+              <p>Situação: <strong>{{not_started:"Disponível para devolução",reserved:"Solicitação registrada",processing:"Em processamento pela OpenPix",unknown:"Aguardando conciliação",confirmed:"Devolução confirmada",failed:"Não confirmado"}[pixRefundData.status as string] || pixRefundData.status}</strong></p>
+              {(()=>{
+                const requested=pixRefundSubmitted||pixRefundData.status!=="not_started";
+                const confirmed=pixRefundData.status==="confirmed";
+                const completed=[requested,confirmed,!!pixRefundData.receipt_ready,pixRefundData.notice_status==="sent"];
+                const labels=["Solicitação registrada","OpenPix confirmou","Comprovante oficial","WhatsApp enviado"];
+                const n=completed.filter(Boolean).length;
+                return <div className="space-y-3 border border-border rounded-xl p-4" aria-live="polite">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground"><span>Acompanhamento da devolução</span><span>{n} de 4 etapas</span></div>
+                  <div role="progressbar" aria-label="Etapas do estorno" aria-valuenow={n} aria-valuemin={0} aria-valuemax={4} className="h-2 bg-muted rounded-full overflow-hidden"><div className="h-full bg-emerald-500 transition-all duration-300 rounded-full" style={{width:(n/4*100)+"%"}}/></div>
+                  <ol className="space-y-2 text-sm">{labels.map((label,i)=><li key={label} className="flex items-center gap-2"><span className={completed[i]?"text-emerald-400":"text-muted-foreground"}>{completed[i]?"✓":"○"}</span><span className={completed[i]?"text-foreground":"text-muted-foreground"}>{label}</span></li>)}</ol>
+                  {requested&&!confirmed&&<p className="text-amber-400 text-xs">{pixRefundData.provider_seen===false?"A solicitação está registrada, mas ainda não foi localizada na OpenPix. Não confirme novamente.":"Aguardando confirmação financeira. Não repita a devolução."}</p>}
+                  {pixRefundData.checked_at&&<p className="text-xs text-muted-foreground">Última consulta: {new Date(pixRefundData.checked_at).toLocaleTimeString("pt-BR",{timeZone:"America/Sao_Paulo"})} · atualização a cada 30 s</p>}
+                </div>;
+              })()}
               {pixRefundData.receipt_url&&<a href={pixRefundData.receipt_url} target="_blank" rel="noreferrer" className="text-primary underline">Abrir comprovante oficial em PDF</a>}
-              {pixRefundData.notice_status&&<p>WhatsApp: {pixRefundData.notice_status}</p>}</>}
+              {["failed","unknown"].includes(pixRefundData.notice_status)&&<p className="text-amber-400 text-xs">WhatsApp ainda sem confirmação; confira antes de reenviar.</p>}</>}
             <div className="flex flex-wrap justify-end gap-2"><Button variant="outline" disabled={pixRefundBusy} onClick={()=>void handlePixRefund("check")}>Consultar devolução</Button>
-            {pixRefundData&&["not_started","reserved","processing","unknown"].includes(pixRefundData.status)&&<Button disabled={pixRefundBusy} onClick={()=>void handlePixRefund("execute")}>Confirmar devolução Pix</Button>}
+            {pixRefundData?.status==="not_started"&&!pixRefundSubmitted&&<Button disabled={pixRefundBusy} onClick={()=>void handlePixRefund("execute")}>Confirmar devolução Pix</Button>}
             {pixRefundBusy&&<Loader2 className="animate-spin size-5"/>}</div>
           </div>
         </DialogContent>
