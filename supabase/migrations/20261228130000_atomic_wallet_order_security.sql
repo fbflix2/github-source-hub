@@ -1,4 +1,22 @@
 -- Financial authority belongs to authenticated server-side payment/checkout functions.
+-- Staged rollout: direct client writes remain compatible until new checkout is published.
+-- Server-originated payment quote/binding validation stays active throughout.
+CREATE TABLE IF NOT EXISTS public.financial_security_rollout (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+  enforce_client_writes boolean NOT NULL DEFAULT false
+);
+ALTER TABLE public.financial_security_rollout ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.financial_security_rollout FROM PUBLIC,anon,authenticated;
+GRANT SELECT,UPDATE ON public.financial_security_rollout TO service_role;
+INSERT INTO public.financial_security_rollout(singleton,enforce_client_writes)
+VALUES(true,false) ON CONFLICT(singleton) DO NOTHING;
+CREATE OR REPLACE FUNCTION public.finance_client_guards_enabled()
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
+ SELECT COALESCE((SELECT enforce_client_writes FROM public.financial_security_rollout WHERE singleton),true)
+$$;
+REVOKE ALL ON FUNCTION public.finance_client_guards_enabled() FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.finance_client_guards_enabled() TO authenticated,anon,service_role;
+
 CREATE TABLE IF NOT EXISTS public.wallet_checkout_receipts (
   order_id uuid PRIMARY KEY REFERENCES public.orders(id),
   user_id uuid NOT NULL,
@@ -173,6 +191,7 @@ CREATE OR REPLACE FUNCTION public.guard_order_financial_state() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path=public,pg_temp AS $$
 BEGIN
   IF current_user NOT IN ('authenticated','anon') OR public.is_staff(auth.uid()) THEN RETURN NEW; END IF;
+  IF NOT public.finance_client_guards_enabled() THEN RETURN NEW; END IF;
   IF auth.uid() IS NULL OR NEW.user_id IS DISTINCT FROM auth.uid() THEN RAISE EXCEPTION 'Pedido inválido' USING ERRCODE='42501'; END IF;
   IF TG_OP='INSERT' THEN
     IF NEW.status NOT IN ('processing','pending','abandoned','payment_failed') THEN
@@ -218,6 +237,7 @@ LANGUAGE plpgsql SECURITY INVOKER SET search_path=public,pg_temp AS $$
 DECLARE o public.orders%ROWTYPE; snap public.checkout_payment_quotes%ROWTYPE;
 BEGIN
   IF current_user IN ('authenticated','anon') AND NOT public.is_staff(auth.uid()) THEN
+    IF NOT public.finance_client_guards_enabled() THEN RETURN NEW; END IF;
     RAISE EXCEPTION 'Cobranças são criadas pelo servidor' USING ERRCODE='42501'; END IF;
   IF TG_OP='UPDATE' AND OLD.order_id IS NOT NULL AND (NEW.order_id IS DISTINCT FROM OLD.order_id OR NEW.user_id IS DISTINCT FROM OLD.user_id OR NEW.amount IS DISTINCT FROM OLD.amount) THEN RAISE EXCEPTION 'Vínculo financeiro imutável'; END IF;
   IF NEW.order_id IS NULL THEN RETURN NEW; END IF;
