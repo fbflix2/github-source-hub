@@ -1,3 +1,4 @@
+import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { buildWooviCustomer } from "../_shared/woovi-customer.ts";
 
@@ -32,6 +33,8 @@ Deno.serve(async (req) => {
     const { data: userData, error: userErr } = await anonClient.auth.getUser(token);
     if (userErr || !userData?.user?.id) return json({ error: "Token inválido" }, 401);
     const userId = userData.user.id;
+    const signupDenied = await signupWhatsAppGuard(userId, corsHeaders);
+    if (signupDenied) return signupDenied;
 
     const body = await req.json().catch(() => ({}));
     const planId: string | undefined = body?.plan_id;

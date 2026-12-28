@@ -1,3 +1,4 @@
+import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { buildWooviCustomer } from "../_shared/woovi-customer.ts";
 import { resolveOpenPixGateway } from "../_shared/openpix-gateway.ts";
@@ -44,6 +45,8 @@ Deno.serve(async (req) => {
     }
 
     const userId = userData.user.id;
+    const signupDenied = await signupWhatsAppGuard(userId, corsHeaders);
+    if (signupDenied) return signupDenied;
     const { amount, order_id, proxy_data, reseller_id, safe_bm_renewal_ids } = await req.json();
     const numericAmount = Number(amount);
 
