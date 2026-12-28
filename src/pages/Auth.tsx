@@ -263,7 +263,7 @@ export default function Auth() {
       }
       toast({
         title: "Conta criada!",
-        description: "Você já pode fazer login.",
+        description: "Confirme seu WhatsApp para liberar o acesso.",
       });
       navigate(getAuthDestination());
     }

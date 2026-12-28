@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { signupWhatsappRequest } from "@/components/SignupWhatsAppGate";
 import { useNavigate, Link } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -74,18 +75,33 @@ function maskPhone(v: string) {
   return d.replace(/(\d{2})(\d{5})(\d{0,4})/, "($1) $2-$3").trim();
 }
 
+const RESELLER_SIGNUP_DRAFT = "fbflix_reseller_signup_draft";
+function readSignupDraft() {
+ try {
+   const raw=sessionStorage.getItem(RESELLER_SIGNUP_DRAFT); const x=raw?JSON.parse(raw):null;
+   if(x && Date.now()-Number(x.saved_at)<30*60*1000) {
+      return {full_name:String(x.full_name||""),email:String(x.email||""),password:"",whatsapp:String(x.whatsapp||""),company_name:String(x.company_name||""),cnpj:String(x.cnpj||"")};
+   }
+ }catch{/* storage unavailable */}
+ return {full_name:"",email:"",password:"",whatsapp:"",company_name:"",cnpj:""};
+}
 export default function RevendaCadastro() {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
-  const [showFormMobile, setShowFormMobile] = useState(false);
-  const [form, setForm] = useState({
-    full_name: "",
-    email: "",
-    password: "",
-    whatsapp: "",
-    company_name: "",
-    cnpj: "",
-  });
+  const [showFormMobile, setShowFormMobile] = useState(()=>!!readSignupDraft().email);
+  const [form, setForm] = useState(readSignupDraft);
+  const [sessionEmail,setSessionEmail]=useState("");
+  useEffect(()=>{
+    let mounted=true;
+    void supabase.auth.getSession().then(({data})=>{
+      const email=data.session?.user.email||"";
+      if(!mounted||!email)return;
+      setSessionEmail(email.toLowerCase());
+      setForm(f=>f.email?f:{...f,email,full_name:data.session?.user.user_metadata?.full_name||f.full_name});
+    });
+    return()=>{mounted=false;};
+  },[]);
+  const signedMatching=!!sessionEmail&&sessionEmail===form.email.trim().toLowerCase();
 
   const update = (k: keyof typeof form, v: string) =>
     setForm((f) => ({ ...f, [k]: v }));
@@ -95,7 +111,7 @@ export default function RevendaCadastro() {
     if (
       !form.full_name.trim() ||
       !form.email.trim() ||
-      !form.password ||
+      (!signedMatching && !form.password) ||
       !form.whatsapp.trim() ||
       !form.company_name.trim() ||
       !form.cnpj.trim()
@@ -103,7 +119,7 @@ export default function RevendaCadastro() {
       toast.error("Preencha todos os campos");
       return;
     }
-    if (form.password.length < 6) {
+    if (!signedMatching && form.password.length < 6) {
       toast.error("A senha deve ter no mínimo 6 caracteres");
       return;
     }
@@ -120,47 +136,44 @@ export default function RevendaCadastro() {
 
     setLoading(true);
     try {
-      const emailRedirectTo = `${window.location.origin}/revenda`;
-      const { data: signUp, error: signUpErr } = await supabase.auth.signUp({
-        email: form.email.trim().toLowerCase(),
-        password: form.password,
-        options: {
-          emailRedirectTo,
-          data: { full_name: form.full_name.trim() },
-        },
-      });
-      if (signUpErr) throw signUpErr;
-
-      // If email confirmation is enabled, no session is returned.
-      // Attempt sign-in to proceed with reseller row creation.
-      let session = signUp.session;
-      let userId = signUp.user?.id;
-      if (!session) {
-        const { data: signIn, error: signInErr } =
-          await supabase.auth.signInWithPassword({
-            email: form.email.trim().toLowerCase(),
-            password: form.password,
-          });
-        if (signInErr) {
-          toast.info(
-            "Confirme seu e-mail para acessar seu painel de revendedor."
-          );
-          navigate("/auth");
-          return;
+      const {data:current}=await supabase.auth.getSession();
+      let session=current.session;
+      let userId=session?.user.id;
+      const email=form.email.trim().toLowerCase();
+      if(session&&session.user.email?.toLowerCase()!==email)throw new Error("Saia da conta atual para cadastrar outro e-mail.");
+      // Keep only the non-secret form fields if the verification screen interrupts signup.
+      try { sessionStorage.setItem(RESELLER_SIGNUP_DRAFT, JSON.stringify({
+        full_name:form.full_name,email,whatsapp:form.whatsapp,company_name:form.company_name,cnpj:form.cnpj,saved_at:Date.now()
+      })); }catch{/* storage unavailable */}
+      if(!session){
+        const {data:signUp,error:signUpErr}=await supabase.auth.signUp({
+          email,password:form.password,options:{emailRedirectTo:`${window.location.origin}/revenda/cadastro`,data:{full_name:form.full_name.trim()}}
+        });
+        if(signUpErr)throw signUpErr;
+        session=signUp.session;userId=signUp.user?.id;
+        if(!session){
+          const {data:signIn,error:signInErr}=await supabase.auth.signInWithPassword({email,password:form.password});
+          if(signInErr){
+             toast.info("Confirme seu e-mail para continuar o cadastro.");
+             navigate("/auth?redirect=/revenda/cadastro");
+             return;
+          }
+          session=signIn.session; userId=signIn.user?.id;
         }
-        session = signIn.session;
-        userId = signIn.user?.id;
       }
-      if (!userId) throw new Error("Falha ao autenticar após cadastro");
-
-      // Update profile with WhatsApp + full name
-      await supabase
-        .from("profiles")
-        .update({
-          full_name: form.full_name.trim(),
-          phone: phoneDigits,
-        })
-        .eq("user_id", userId);
+      if(!userId||!session)throw new Error("Falha ao autenticar após cadastro");
+      // Server gate can dismount this form until WhatsApp is verified.
+      const status=await signupWhatsappRequest({action:"status"});
+      if(status.allowed!==true){toast.info("Confirme seu WhatsApp para continuar.");return;}
+      // Do not overwrite the number verified by the server with the draft number.
+      // Preserve existing profile phone on the resumed verified path.
+      const {data:existingProfile,error:profileErr}=await supabase.from("profiles").select("phone").eq("user_id",userId).maybeSingle();
+      if(profileErr)throw profileErr;
+      const {error:updateErr}=await supabase.from("profiles").update({
+        full_name:form.full_name.trim(),
+        ...(!existingProfile?.phone?{phone:phoneDigits}:{})
+      }).eq("user_id",userId);
+      if(updateErr)throw updateErr;
 
       // Generate unique slug
       const base = slugify(form.company_name) || "revenda";
@@ -197,6 +210,7 @@ export default function RevendaCadastro() {
         throw resellerErr;
       }
 
+      try { sessionStorage.removeItem(RESELLER_SIGNUP_DRAFT); } catch {/* storage unavailable */}
       toast.success("Cadastro realizado! Bem-vindo ao painel de revenda.");
       navigate("/revenda");
     } catch (err: any) {
@@ -385,14 +399,14 @@ export default function RevendaCadastro() {
               />
             </div>
 
-            <Field
+            {!signedMatching && <Field
               label="Senha"
               type="password"
               value={form.password}
               onChange={(v) => update("password", v)}
               placeholder="Mínimo 6 caracteres"
               autoComplete="new-password"
-            />
+            />}
 
             <div className="pt-6 mt-2 border-t border-white/[0.06] space-y-4 sm:space-y-5">
               <div className="flex items-center gap-3">

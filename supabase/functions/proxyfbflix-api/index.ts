@@ -1,3 +1,4 @@
+import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const corsHeaders = {
@@ -697,6 +698,10 @@ Deno.serve(async (req) => {
       }
     }
 
+    if (user?.id) {
+      const signupDenied = await signupWhatsAppGuard(user.id, corsHeaders);
+      if (signupDenied) return signupDenied;
+    }
     const { action, ...params } = bodyClone;
     console.log(`[webshare-api] action=${action} user=${user?.id || 'service-role'}`);
 
