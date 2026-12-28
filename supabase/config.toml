@@ -171,3 +171,6 @@ verify_jwt = false
 
 [functions.signup-whatsapp-verification]
 verify_jwt = true
+
+[functions.openpix-order-refund]
+verify_jwt = false

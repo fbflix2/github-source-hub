@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+const {PGlite}=await import(process.env.PGLITE_MODULE||"@electric-sql/pglite");
+const db=new PGlite();
+await db.exec(`
+CREATE ROLE anon;CREATE ROLE authenticated;CREATE ROLE service_role BYPASSRLS;
+CREATE SCHEMA auth;CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$SELECT NULL::uuid$$;
+CREATE SCHEMA storage;CREATE TABLE storage.objects(bucket_id text);ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;CREATE TABLE storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);
+CREATE SCHEMA cron;CREATE FUNCTION cron.schedule(text,text,text) RETURNS bigint LANGUAGE sql AS $$SELECT 1::bigint$$;
+CREATE SCHEMA net;CREATE FUNCTION net.http_post(url text,headers jsonb,body jsonb,timeout_milliseconds integer DEFAULT 5000) RETURNS bigint LANGUAGE sql AS $$SELECT 1::bigint$$;
+CREATE TYPE public.app_role AS ENUM('admin','moderator');
+CREATE TABLE public.profiles(user_id uuid PRIMARY KEY,full_name text,phone text,reseller_id uuid,status text);
+CREATE FUNCTION public.has_role(uuid,public.app_role) RETURNS boolean LANGUAGE sql AS $$SELECT $1='00000000-0000-0000-0000-000000000001'::uuid AND $2='admin'$$;
+CREATE TABLE public.orders(id uuid PRIMARY KEY,user_id uuid,code text,status text,payment_method text,total numeric,reseller_id uuid,updated_at timestamptz);
+CREATE TABLE public.payments(id uuid PRIMARY KEY,order_id uuid,user_id uuid,gateway text,status text,amount numeric,gateway_reference text,metadata jsonb,updated_at timestamptz);
+CREATE TABLE public.wallet_transactions(user_id uuid,reference_id text,type text,title text,amount numeric);
+INSERT INTO profiles VALUES('00000000-0000-0000-0000-000000000001','Admin',null,null,'active'),('00000000-0000-0000-0000-000000000002','Cliente','19999999999',null,'active');
+`);
+await db.exec(readFileSync(new URL("../supabase/migrations/20261228193500_openpix_order_refund.sql",import.meta.url),"utf8"));
+const uid=n=>"00000000-0000-0000-0000-"+String(n).padStart(12,"0");
+async function fixture(n,{status="completed",amount=161.4,payamt=amount,owner="fbflix",wallet=0}={}){
+ await db.query("INSERT INTO orders VALUES($1,$2,$3,$4,'pix',$5,null,now())",[uid(n),uid(2),"ORD-TEST-"+n,status,amount]);
+ await db.query("INSERT INTO payments VALUES($1,$2,$3,'openpix','completed',$4,'charge-test',$5::jsonb,now())",[uid(n+100),uid(n),uid(2),payamt,JSON.stringify({gateway_owner:owner,openpix_status:"COMPLETED"})]);
+ if(wallet) await db.query("INSERT INTO wallet_transactions VALUES($1,$2,'credit',$3,$4)",[uid(2),uid(n),"Estorno do pedido ORD-TEST-"+n,wallet]);
+}
+const ctx=async(n,reserve=false,admin=1)=>(await db.query("SELECT public.openpix_order_refund_context($1,$2,$3) AS a",[uid(n),uid(admin),reserve])).rows[0].a;
+await fixture(11);let c=await ctx(11);assert.equal(c.status,"not_started");assert.equal(c.amount_cents,16140);assert.equal((await ctx(11,true)).status,"reserved");assert.equal((await ctx(11,true)).correlation_id,c.correlation_id);
+assert.equal((await db.query("SELECT status FROM orders WHERE id=$1",[uid(11)])).rows[0].status,"refund_pending");
+await db.query("SELECT public.openpix_order_refund_result($1,$2,'processing',null)",[uid(11),c.correlation_id]);assert.equal((await ctx(11)).status,"processing");
+await db.query("SELECT public.openpix_order_refund_result($1,$2,'confirmed','E123456789012345678901')",[uid(11),c.correlation_id]);assert.equal((await ctx(11)).status,"confirmed");
+assert.equal((await db.query("SELECT status FROM payments WHERE order_id=$1",[uid(11)])).rows[0].status,"refunded");
+assert.equal((await db.query("SELECT public.openpix_refund_notice_claim($1,'receipt.pdf') a",[uid(11)])).rows[0].a,true);
+assert.equal((await db.query("SELECT public.openpix_refund_notice_claim($1,'receipt.pdf') a",[uid(11)])).rows[0].a,false);
+await fixture(12,{status:"refunded",wallet:161.4});await assert.rejects(ctx(12,true),/Reverta/);
+await db.query("INSERT INTO wallet_transactions VALUES($1,$2,'debit','Reversão de crédito de estorno ORD-TEST-12',-161.4)",[uid(2),uid(12)]);assert.equal((await ctx(12,true)).status,"reserved");
+await fixture(13,{payamt:1});await assert.rejects(ctx(13,true),/não conciliado/);
+await fixture(14,{owner:"reseller"});await assert.rejects(ctx(14,true),/não conciliado/);
+await fixture(15);await assert.rejects(ctx(15,true,2),/Acesso administrativo/);
+assert.equal((await db.query("SELECT has_function_privilege('authenticated','public.openpix_order_refund_context(uuid,uuid,boolean)','EXECUTE') a")).rows[0].a,false);
+assert.equal((await db.query("SELECT public.openpix_refund_poll_authorize('invalid',$1) a",[uid(12)])).rows[0].a,null);
+await db.close();console.log("PASS: refund preview, reserve, idempotency, status, duplicate notification, wallet reversal, amount, owner, staff and scoped poll");

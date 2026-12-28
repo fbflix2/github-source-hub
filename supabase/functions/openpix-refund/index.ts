@@ -1,4 +1,4 @@
-import { guardStaffMfa } from "../_shared/staff-mfa.ts";
+import { guardStaffMfa, verifiedAal } from "../_shared/staff-mfa.ts";
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const corsHeaders = {
@@ -33,9 +33,15 @@ Deno.serve(async (req) => {
       .from('user_roles')
       .select('role')
       .eq('user_id', userData.user.id)
-      .in('role', ['admin', 'moderator'])
+      .eq('role','admin')
       .maybeSingle();
-    if (!roleRow) throw new Error('Acesso negado');
+    if (!roleRow || verifiedAal(token)!=='aal2') throw new Error('Estorno exige administrador com autenticação de dois fatores');
+    const [{data:byReference,error:refError},{data:byId,error:idError}]=await Promise.all([
+      supa.from('payments').select('id,order_id').eq('gateway','openpix').eq('gateway_reference',chargeId).not('order_id','is',null).limit(1),
+      typeof correlationID==='string'&&/^[0-9a-f-]{36}$/i.test(correlationID)?supa.from('payments').select('id,order_id').eq('id',correlationID).eq('gateway','openpix').not('order_id','is',null).limit(1):Promise.resolve({data:[],error:null})
+    ]);
+    if(refError||idError)throw new Error('Não foi possível validar vínculo da cobrança');
+    if(byReference?.length||byId?.length)throw new Error('Cobrança de pedido FBFLIX: use Pedidos > Devolver Pix pela OpenPix para impedir estorno duplicado.');
 
     // Busca a transação PIX paga vinculada à charge para obter o transactionEndToEndId
     const txRes = await fetch(
