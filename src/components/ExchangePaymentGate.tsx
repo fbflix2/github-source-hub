@@ -95,7 +95,9 @@ export default function ExchangePaymentGate({ itemId, orderId, orderCode, pendin
             if (pollingRef.current) clearInterval(pollingRef.current);
             try { await settleExchange(); } catch(err:any) {
               await fetchBalance();
-              toast.error(err.message || "Recarga confirmada; contate o suporte para concluir a troca.");
+              setPixData(null);
+              setPaymentId(null);
+              toast.error("Recarga confirmada. Use o saldo para concluir a troca; se já pagou a diferença, fale com o suporte.");
             }
           }
         }, 5000);
@@ -153,14 +155,14 @@ export default function ExchangePaymentGate({ itemId, orderId, orderCode, pendin
 
           {!canPayWithBalance && balance !== null && (
             <p className="text-[10px] text-muted-foreground text-center">
-              Saldo insuficiente. Use o PIX abaixo.
+              Saldo insuficiente. {pendingPayment.amount<1 ? "Recarregue a carteira (mínimo de R$ 1,00)." : "Use o PIX abaixo."}
             </p>
           )}
 
           {/* Pay with PIX */}
           <Button
             onClick={handlePayWithPix}
-            disabled={loading}
+            disabled={loading || pendingPayment.amount<1}
             variant="outline"
             className="w-full"
           >

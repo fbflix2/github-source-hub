@@ -210,7 +210,7 @@ export default function Orders() {
         for (let offset = 0; ; offset += 500) {
           const { data, error } = await (supabase as any)
             .rpc("asset_list_order_items", { p_order_ids: batch })
-            .select("*, products:product_id(icon_type)")
+            .select("*")
             .order("id", { ascending: true })
             .range(offset, offset + 499);
           if (error) { console.error("Erro ao carregar itens:", error); setLoading(false); return; }
@@ -219,6 +219,16 @@ export default function Orders() {
         }
       }
 
+      // Resolve product badges separately so the restricted RPC does not depend on
+      // inferred PostgREST FK embedding relationships.
+      const productIds=Array.from(new Set<string>(itemsData.map(i=>i.product_id).filter(Boolean)));
+      const productIcons=new Map<string,string>();
+      for(let i=0;i<productIds.length;i+=100) {
+        const {data}=await supabase.from("products").select("id,icon_type").in("id",productIds.slice(i,i+100));
+        (data??[]).forEach(p=>productIcons.set(p.id,p.icon_type));
+      }
+      itemsData.forEach(i=>i.products={icon_type:productIcons.get(i.product_id)});
+      
       // Fetch ALL stock_items linked to order_items
       const itemIds = (itemsData || []).map((i) => i.id);
       const allStockItems: any[] = [];

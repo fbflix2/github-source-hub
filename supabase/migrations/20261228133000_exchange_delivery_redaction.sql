@@ -14,7 +14,8 @@ CREATE OR REPLACE FUNCTION asset_security.item_hidden(item_id uuid) RETURNS bool
 $$;
 CREATE OR REPLACE FUNCTION asset_security.stock_hidden(stock_id uuid) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
  SELECT EXISTS(SELECT 1 FROM public.stock_items s LEFT JOIN public.stock_items p ON p.id=s.parent_id WHERE s.id=stock_id AND
-      (s.status='bloqueado' OR p.status='bloqueado' OR s.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL OR asset_security.item_locked(s.order_item_id)))
+      (s.status='bloqueado' OR p.status='bloqueado' OR s.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL OR asset_security.item_locked(s.order_item_id)
+        OR EXISTS (SELECT 1 FROM public.stock_items child WHERE child.parent_id=s.id AND child.order_item_id=s.order_item_id AND child.deleted_at IS NULL AND child.status='bloqueado')))
 $$;
 -- Helpers are not exposed through the Data API. A boolean policy helper never returns data.
 REVOKE ALL ON FUNCTION asset_security.redaction_enabled(), asset_security.item_locked(uuid),
