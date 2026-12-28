@@ -6,6 +6,8 @@ import { Users, Wallet, CheckCircle, Search, LogIn, KeyRound, Pencil, ChevronLef
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
+import { launchImpersonation } from "@/lib/launch-impersonation";
+import ClientAccountPreviewModal from "@/components/admin/ClientAccountPreviewModal";
 import { toast } from "sonner";
 import ClientEditModal from "@/components/admin/ClientEditModal";
 import ClientHistoryModal from "@/components/admin/ClientHistoryModal";
@@ -47,6 +49,7 @@ export default function AdminClientes() {
   const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
   const [impersonating, setImpersonating] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<string | null>(null);
   const [editClient, setEditClient] = useState<Client | null>(null);
   const [historyClient, setHistoryClient] = useState<Client | null>(null);
   const [resetClient, setResetClient] = useState<Client | null>(null);
@@ -222,33 +225,15 @@ export default function AdminClientes() {
   };
 
   const handleImpersonate = async (userId: string) => {
+    const selected = clients.find(client => client.user_id === userId);
+    if (!canViewFinance || !selected || selected.status !== "active") {
+      setPreviewTarget(userId);
+      return;
+    }
     setImpersonating(userId);
     try {
-      // Open window BEFORE async call to avoid popup blocker
-      const newWindow = window.open("about:blank", "_blank");
-      
-      const { data: { session } } = await supabase.auth.getSession();
-      const res = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/impersonate-user`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session?.access_token}`,
-            apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-          },
-          body: JSON.stringify({ target_user_id: userId, admin_origin: window.location.origin }),
-        }
-      );
-      const result = await res.json();
-      if (!res.ok) throw new Error(result.error || "Erro ao acessar conta");
-      
-      if (newWindow) {
-        newWindow.location.href = result.url;
-      } else {
-        window.open(result.url, "_blank");
-      }
-      toast.success("Link de acesso aberto em nova aba");
+      await launchImpersonation(userId);
+      toast.success("Acesso vinculado ao cliente aberto em nova aba.");
     } catch (err: any) {
       toast.error(err.message || "Erro ao acessar conta do cliente");
     } finally {
@@ -336,6 +321,7 @@ export default function AdminClientes() {
   }, [searchTerm, activeFilter]);
 
   return (
+    <>
     <div className="flex flex-col min-h-full md:h-[calc(100vh-1.5rem)] pt-2 md:pt-4">
       {/* Header */}
       <section className="flex flex-col gap-4 flex-shrink-0">
@@ -558,10 +544,11 @@ export default function AdminClientes() {
                     onClick={() => handleImpersonate(client.user_id)}
                     disabled={impersonating === client.user_id}
                     className="size-8 flex items-center justify-center rounded-lg bg-white/5 hover:bg-white/10 text-white/70 hover:text-primary border border-white/5 transition-all disabled:opacity-50"
-                    title="Acessar Conta"
+                    title={client.status === "active" && canViewFinance ? "Acessar Conta" : "Consultar conta (somente leitura)"}
                   >
                     {impersonating === client.user_id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LogIn className="w-3.5 h-3.5" />}
                   </button>
+                  {canViewFinance && client.status === "active" && <button onClick={() => setPreviewTarget(client.user_id)} className="size-8 flex items-center justify-center rounded-lg bg-white/5 hover:bg-white/10 text-white/70 hover:text-primary border border-white/5 transition-all" title="Consultar conta (somente leitura)"><Users className="w-3.5 h-3.5" /></button>}
                   <button onClick={() => setResetClient(client)} className="size-8 flex items-center justify-center rounded-lg bg-white/5 hover:bg-white/10 text-white/70 hover:text-primary border border-white/5 transition-all" title="Resetar Senha">
                     <KeyRound className="w-3.5 h-3.5" />
                   </button>
@@ -637,10 +624,11 @@ export default function AdminClientes() {
                           onClick={() => handleImpersonate(client.user_id)}
                           disabled={impersonating === client.user_id}
                           className="size-7 flex items-center justify-center rounded-md bg-white/5 hover:bg-white/10 text-white/70 hover:text-primary border border-white/5 transition-all disabled:opacity-50"
-                          title="Acessar Conta"
+                          title={client.status === "active" && canViewFinance ? "Acessar Conta" : "Consultar conta (somente leitura)"}
                         >
                           {impersonating === client.user_id ? <Loader2 className="w-3 h-3 animate-spin" /> : <LogIn className="w-3 h-3" />}
                         </button>
+                        {canViewFinance && client.status === "active" && <button onClick={() => setPreviewTarget(client.user_id)} className="size-7 flex items-center justify-center rounded-md bg-white/5 hover:bg-white/10 text-white/70 hover:text-primary border border-white/5 transition-all" title="Consultar conta (somente leitura)"><Users className="w-3 h-3" /></button>}
                         <button onClick={() => setResetClient(client)} className="size-7 flex items-center justify-center rounded-md bg-white/5 hover:bg-white/10 text-white/70 hover:text-primary border border-white/5 transition-all" title="Resetar Senha">
                           <KeyRound className="w-3 h-3" />
                         </button>
@@ -817,5 +805,7 @@ export default function AdminClientes() {
         </div>
       )}
     </div>
+    {previewTarget && <ClientAccountPreviewModal key={previewTarget} targetUserId={previewTarget} onClose={() => setPreviewTarget(null)} />}
+    </>
   );
 }
