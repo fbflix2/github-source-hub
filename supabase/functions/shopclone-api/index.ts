@@ -1,3 +1,4 @@
+import { guardStaffMfa } from "../_shared/staff-mfa.ts";
 import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -209,6 +210,8 @@ async function saveSupplierAccounts(
 }
 
 Deno.serve(async (req) => {
+  const mfaDenial = await guardStaffMfa(req);
+  if (mfaDenial) return mfaDenial;
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }

@@ -69,7 +69,7 @@ export function useAdminAuth() {
         if (cancelled) return;
 
         if (role) {
-          if (role === "admin") {
+          {
             const { data: assurance, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
             if (cancelled) return;
             if (error || assurance?.currentLevel !== "aal2") {

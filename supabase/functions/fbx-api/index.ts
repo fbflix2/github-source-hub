@@ -1,3 +1,4 @@
+import { guardStaffMfa } from "../_shared/staff-mfa.ts";
 import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
@@ -8,6 +9,8 @@ const corsHeaders = {
 };
 
 serve(async (req) => {
+  const mfaDenial = await guardStaffMfa(req);
+  if (mfaDenial) return mfaDenial;
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL")!;

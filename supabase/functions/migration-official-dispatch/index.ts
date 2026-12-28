@@ -1,3 +1,4 @@
+import { guardStaffMfa } from "../_shared/staff-mfa.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.97.0";
 const headers={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization, x-client-info, apikey, content-type","Access-Control-Allow-Methods":"POST, OPTIONS","Content-Type":"application/json","Cache-Control":"no-store"};
 const reply=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers});
@@ -35,6 +36,8 @@ async function checkCurrentSupport():Promise<SupportCheck>{
  }catch{return {configured:true,reachable:false,connected:false,phone:null};}
 }
 Deno.serve(async(req)=>{
+  const mfaDenial = await guardStaffMfa(req);
+  if (mfaDenial) return mfaDenial;
  if(req.method==="OPTIONS")return new Response(null,{headers});
  if(req.method!=="POST")return reply({error:"Método inválido"},405);
  const admin=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);

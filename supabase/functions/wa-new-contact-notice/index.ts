@@ -1,3 +1,4 @@
+import { guardStaffMfa } from "../_shared/staff-mfa.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -8,6 +9,8 @@ const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body)
   status, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" },
 });
 Deno.serve(async (req) => {
+  const mfaDenial = await guardStaffMfa(req);
+  if (mfaDenial) return mfaDenial;
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
   if (req.method !== "POST") return reply({ error: "Método inválido." }, 405);
   try {

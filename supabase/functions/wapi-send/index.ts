@@ -1,3 +1,4 @@
+import { guardStaffMfa } from "../_shared/staff-mfa.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 declare const EdgeRuntime: { waitUntil: (p: Promise<unknown>) => void };
@@ -44,6 +45,8 @@ async function safeJson(res: Response): Promise<{ ok: boolean; status: number; d
 }
 
 Deno.serve(async (req) => {
+  const mfaDenial = await guardStaffMfa(req);
+  if (mfaDenial) return mfaDenial;
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
   const WAPI_TOKEN = Deno.env.get("WAPI_TOKEN");
