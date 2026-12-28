@@ -8,6 +8,7 @@ interface PendingPayment {
   amount: number;
   original_product: string;
   created_at: string;
+  ready?: boolean;
 }
 
 // Also used for locked sibling items
@@ -32,34 +33,10 @@ export default function ExchangePaymentGate({ itemId, orderId, orderCode, pendin
 
   useEffect(() => {
     fetchBalance();
-    checkIfAlreadyPaid();
     return () => {
       if (pollingRef.current) clearInterval(pollingRef.current);
     };
   }, []);
-
-  // Check if user already paid the exchange difference (e.g. PIX completed via webhook but flag wasn't cleared)
-  async function checkIfAlreadyPaid() {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
-
-    // Look for a completed payment matching the exchange amount made recently
-    const { data: recentPayments } = await supabase
-      .from("payments")
-      .select("id, amount, status, created_at")
-      .eq("user_id", user.id)
-      .eq("status", "completed")
-      .gte("created_at", pendingPayment.created_at)
-      .order("created_at", { ascending: false })
-      .limit(10);
-
-    if (recentPayments?.some(p => Number(p.amount) >= pendingPayment.amount)) {
-      // Payment was already made — clear flags and unlock
-      await clearPendingFlag();
-      toast.success("Pagamento já confirmado! Acesso liberado.");
-      onPaymentComplete();
-    }
-  }
 
   async function fetchBalance() {
     const { data: { user } } = await supabase.auth.getUser();
@@ -72,75 +49,21 @@ export default function ExchangePaymentGate({ itemId, orderId, orderCode, pendin
     setBalance(profile?.balance ?? 0);
   }
 
-  async function clearPendingFlag() {
-    // Use edge function with service role to bypass RLS
-    try {
-      // Clear this item
-      await supabase.functions.invoke("admin-fix-duplicate", {
-        body: { action: "clear_exchange_lock", item_id: itemId },
-      });
-
-      // Also clear all sibling items in the same order
-      const { data: siblings } = await supabase
-        .from("order_items")
-        .select("id, delivery_data")
-        .eq("order_id", orderId)
-        .neq("id", itemId);
-
-      if (siblings) {
-        for (const sib of siblings) {
-          if (sib.delivery_data && typeof sib.delivery_data === "object") {
-            const sd = sib.delivery_data as Record<string, any>;
-            if (sd._exchange_locked || sd._exchange_pending_payment) {
-              await supabase.functions.invoke("admin-fix-duplicate", {
-                body: { action: "clear_exchange_lock", item_id: sib.id },
-              });
-            }
-          }
-        }
-      }
-    } catch (err) {
-      console.error("Error clearing exchange flags:", err);
-    }
+  // The server determines the price and performs one debit and one scoped unlock.
+  async function settleExchange() {
+    const {data,error}=await (supabase as any).rpc("asset_pay_exchange",{
+      p_item_id:itemId,p_exchange_stamp:pendingPayment.created_at
+    });
+    if(error || !data?.success) throw new Error(error?.message || "Pagamento não confirmado");
+    toast.success("Pagamento confirmado! Acesso liberado.");
+    onPaymentComplete();
   }
 
   async function handlePayWithBalance() {
     setLoading(true);
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) throw new Error("Não autenticado");
-
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("balance")
-        .eq("user_id", user.id)
-        .single();
-
-      const currentBalance = profile?.balance ?? 0;
-      if (currentBalance < pendingPayment.amount) {
-        toast.error("Saldo insuficiente");
-        setLoading(false);
-        return;
-      }
-
-      const newBalance = currentBalance - pendingPayment.amount;
-      await supabase.from("profiles").update({ balance: newBalance }).eq("user_id", user.id);
-      await supabase.from("wallet_transactions").insert({
-        user_id: user.id,
-        type: "debit",
-        amount: pendingPayment.amount,
-        title: `[Troca] Diferença de valor — ${orderCode}`,
-        balance_after: newBalance,
-      });
-
-      await clearPendingFlag();
-      toast.success("Pagamento realizado! Acesso liberado.");
-      onPaymentComplete();
-    } catch (err: any) {
+    try { await settleExchange(); } catch(err:any) {
       toast.error(err.message || "Erro ao pagar");
-    } finally {
-      setLoading(false);
-    }
+    } finally { setLoading(false); }
   }
 
   async function handlePayWithPix() {
@@ -168,35 +91,14 @@ export default function ExchangePaymentGate({ itemId, orderId, orderCode, pendin
             .eq("id", data.payment_id)
             .single();
 
-          if (payment?.status === "approved") {
+          if (payment?.status === "completed") {
             if (pollingRef.current) clearInterval(pollingRef.current);
-
-            // Credit wallet then debit for exchange
-            const { data: { user } } = await supabase.auth.getUser();
-            if (user) {
-              const { data: profile } = await supabase
-                .from("profiles")
-                .select("balance")
-                .eq("user_id", user.id)
-                .single();
-
-              const bal = profile?.balance ?? 0;
-              // The PIX payment already credits the wallet via webhook,
-              // so we just debit the exchange amount
-              const newBalance = bal - pendingPayment.amount;
-              await supabase.from("profiles").update({ balance: newBalance }).eq("user_id", user.id);
-              await supabase.from("wallet_transactions").insert({
-                user_id: user.id,
-                type: "debit",
-                amount: pendingPayment.amount,
-                title: `[Troca] Diferença de valor — ${orderCode}`,
-                balance_after: newBalance,
-              });
+            try { await settleExchange(); } catch(err:any) {
+              await fetchBalance();
+              setPixData(null);
+              setPaymentId(null);
+              toast.error("Recarga confirmada. Use o saldo para concluir a troca; se já pagou a diferença, fale com o suporte.");
             }
-
-            await clearPendingFlag();
-            toast.success("Pagamento confirmado! Acesso liberado.");
-            onPaymentComplete();
           }
         }, 5000);
       }
@@ -229,7 +131,9 @@ export default function ExchangePaymentGate({ itemId, orderId, orderCode, pendin
         </p>
       </div>
 
-      {!pixData ? (
+      {!pendingPayment.ready ? (
+        <div className="text-center text-sm text-muted-foreground">Esta troca precisa ser conferida pelo suporte antes de um novo pagamento. Se você já pagou, não pague novamente.</div>
+      ) : !pixData ? (
         <div className="space-y-2">
           {/* Pay with balance */}
           <Button
@@ -251,14 +155,14 @@ export default function ExchangePaymentGate({ itemId, orderId, orderCode, pendin
 
           {!canPayWithBalance && balance !== null && (
             <p className="text-[10px] text-muted-foreground text-center">
-              Saldo insuficiente. Use o PIX abaixo.
+              Saldo insuficiente. {pendingPayment.amount<1 ? "Recarregue a carteira (mínimo de R$ 1,00)." : "Use o PIX abaixo."}
             </p>
           )}
 
           {/* Pay with PIX */}
           <Button
             onClick={handlePayWithPix}
-            disabled={loading}
+            disabled={loading || pendingPayment.amount<1}
             variant="outline"
             className="w-full"
           >
