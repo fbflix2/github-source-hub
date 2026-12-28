@@ -226,6 +226,38 @@ Deno.serve(async (req) => {
      const { action } = body;
 
 
+     // Page delivery confirmation produces only the fixed transactional notice.
+     // The operator cannot select an arbitrary recipient, message or order.
+     if (action === "confirm-page-delivery") {
+       const token = req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
+       if (!token) return err("Sessão obrigatória",401);
+       const {data:auth,error:authError}=await admin.auth.getUser(token);
+       const uid=auth?.user?.id;
+       if (authError||!uid) return err("Sessão inválida",401);
+       const {data:staff,error:staffError}=await admin.rpc("is_staff",{_user_id:uid});
+       if(staffError||!staff) return err("Acesso negado",403);
+       if(typeof body.request_id!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.request_id)
+          ||typeof body.page_name!=="string"||body.page_name.trim().length<1||body.page_name.length>200) return err("Solicitação inválida",400);
+       const {data:claim,error:claimError}=await admin.rpc("confirm_page_and_claim_notice",{p_request:body.request_id,p_operator:uid,p_page_name:body.page_name});
+       if(claimError||!claim?.confirmed) return err(claimError?.message||"Não foi possível confirmar a página",409);
+       if(!claim.claimed) return ok({success:true,confirmed:true,notice_status:claim.notice_status});
+       let noticeStatus="unknown", providerId:string|null=null;
+       try {
+         const result=await wapiSendText(claim.phone,claim.message,false);
+         providerId=getMessageId(result);
+         if(result.ok&&result.data?.error!==true&&result.data?.success!==false) noticeStatus="sent";
+         else if(result.status>=400&&result.status<500||result.data?.error===true||result.data?.success===false) noticeStatus="failed";
+       } catch { /* Provider may have accepted a timed-out request. No automatic retry. */ }
+       const {error:finishError}=await admin.rpc("finish_page_delivery_notice",{p_request:body.request_id,p_status:noticeStatus,p_provider_id:providerId});
+       if(noticeStatus==="sent") {
+         const {error:threadError}=await admin.from("whatsapp_messages").insert({
+           phone:claim.phone,wapi_message_id:providerId,direction:"out",from_me:true,body:claim.message,message_type:"text",status:"sent"
+         });
+         if(threadError&&threadError.code!=="23505") console.error("Page delivery CRM audit failed:",threadError.code);
+       }
+       return ok({success:true,confirmed:true,notice_status:finishError?"unknown":noticeStatus});
+     }
+
      // Safe BM transactional notice: recipient, message and audit are derived server-side.
      if (action === "safe-bm-notice") {
        const token = req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
