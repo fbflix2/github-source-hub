@@ -83,7 +83,7 @@ Deno.serve(async (req) => {
     } catch { return null; }
   }
 
-  async function sendClaimedNotice(phone: string, messageId: string, message: string, supportAway = false) {
+  async function sendClaimedNotice(phone: string, messageId: string, message: string, supportAway = false, lia = false) {
     let status = "unknown";
     let providerId: string | null = null;
     let failure: string | null = null;
@@ -106,9 +106,11 @@ Deno.serve(async (req) => {
         failure = "W-API HTTP " + response.status + (status === "unknown" ? " / resposta não confirmada" : "");
       }
     } catch { failure = "Envio não confirmado; sem repetição automática."; }
-    const { error } = await admin.from(supportAway ? "wa_support_away_attempts" : "wa_new_contact_notice_attempts").update({
-      status, provider_message_id: providerId, error: failure, completed_at: new Date().toISOString(),
-    }).eq("phone", phone).eq("source_message_id", messageId).eq("status", "pending");
+    const { error } = lia
+      ? await admin.rpc("wa_lia_result", { p_message_id: messageId, p_status: status, p_provider_id: providerId })
+      : await admin.from(supportAway ? "wa_support_away_attempts" : "wa_new_contact_notice_attempts").update({
+          status, provider_message_id: providerId, error: failure, completed_at: new Date().toISOString(),
+        }).eq("phone", phone).eq("source_message_id", messageId).eq("status", "pending");
     if (error) console.error("Notice result save failed:", error.code);
     // Preserve one CRM message; delivery callbacks can update the same provider ID.
     if (status === "sent" && providerId) {
@@ -434,6 +436,36 @@ Deno.serve(async (req) => {
               const runtime = (globalThis as any).EdgeRuntime;
               if (typeof runtime?.waitUntil === "function") runtime.waitUntil(job);
               else await job;
+            }
+          }
+          // Lia is inbound-only; the database authenticates, locks, deduplicates and
+          // checks existing assignment and office hours before returning any reply.
+          if (!notice && !saved.error && isIn && !isOut && raw._fbflix_verified_safe_reply === true &&
+              typeof messageId === "string" && !/@g\.us|@broadcast|status@|@lid/i.test(rawChatStr) &&
+              /^\d{8,15}$/.test(phone) && WAPI_TOKEN && WAPI_INSTANCE_ID) {
+            const moment = Number(body.moment ?? body.data?.moment);
+            if (Number.isFinite(moment) && moment > 0) {
+              const at = new Date(moment < 1e12 ? moment * 1000 : moment);
+              if (Number.isFinite(at.getTime())) {
+                const { data: reply, error } = await admin.rpc("wa_lia_claim", {
+                  p_phone: phone, p_message_id: messageId, p_event_at: at.toISOString(),
+                  p_secret: new URL(req.url).searchParams.get("wa_notice_key") || "",
+                });
+                if (error) console.error("Lia claim failed:",error.code);
+                if (typeof reply === "string" && reply.trim()) {
+                  const job = (async () => {
+                    const current = await admin.from("whatsapp_conversations").select("assigned_to,status").eq("phone",phone).maybeSingle();
+                    if (current.error || !current.data || current.data.assigned_to || current.data.status !== "open") {
+                      await admin.rpc("wa_lia_result",{p_message_id:messageId,p_status:"skipped",p_provider_id:null});
+                      return;
+                    }
+                    await sendClaimedNotice(phone,messageId,reply,false,true);
+                  })().catch(() => console.error("Lia send failed"));
+                  const runtime = (globalThis as any).EdgeRuntime;
+                  if (typeof runtime?.waitUntil === "function") runtime.waitUntil(job);
+                  else await job;
+                }
+              }
             }
           }
         } catch (e) {
