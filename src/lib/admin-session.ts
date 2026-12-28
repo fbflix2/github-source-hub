@@ -3,12 +3,15 @@
 // separate key; the admin's real session stays in localStorage (same origin).
 // This only returns a JWT — the server must still verify it (getUser + is_staff).
 // It never grants anything by itself: a regular client has no admin token here.
+import { readImpersonationContext } from "./impersonation-context";
+
 const ADMIN_STORAGE_KEY = "sb-mxnlerkeygfvdnznoxld-auth-token";
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string;
 
 export function isImpersonationTab(): boolean {
-  return typeof window !== "undefined" && sessionStorage.getItem("fbflix_impersonation_tab") === "1";
+  const context = readImpersonationContext();
+  return context.active && context.target !== null;
 }
 
 export async function getStoredAdminAccessToken(): Promise<{ token: string; email: string | null } | null> {
