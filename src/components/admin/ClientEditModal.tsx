@@ -1,3 +1,4 @@
+import { storedWhatsappPhone, WHATSAPP_EXAMPLE } from "@/lib/whatsapp-phone";
 import { useState, useEffect } from "react";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -59,13 +60,16 @@ export default function ClientEditModal({ open, onClose, client, onUpdate }: Cli
 
   const handleSave = async () => {
     if (!client || roleLoading || !role) return;
+    const changedPhone=phone.trim()!==(client.phone||"").trim();
+    const canonical=changedPhone && phone.trim() ? storedWhatsappPhone(phone) : null;
+    if(changedPhone&&phone.trim()&&!canonical){toast.error("WhatsApp inválido. Inclua + e DDI para outros países.");return;}
     setSaving(true);
     try {
       const { error } = await supabase
         .from("profiles")
         .update({
           full_name: fullName || null,
-          phone: phone || null,
+          ...(changedPhone ? {phone:canonical} : {}),
           ...(canViewFinance ? {balance: parseFloat(balance) || 0} : {}),
           status,
           card_payment_enabled: cardPaymentEnabled,
@@ -107,7 +111,7 @@ export default function ClientEditModal({ open, onClose, client, onUpdate }: Cli
           </div>
           <div className="space-y-2">
             <Label className="text-xs uppercase tracking-wider text-muted-foreground">Telefone</Label>
-            <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="(00) 00000-0000" />
+            <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder={WHATSAPP_EXAMPLE} type="tel" maxLength={32} />
           </div>
           {canViewFinance && (<div className="space-y-2">
             <Label className="text-xs uppercase tracking-wider text-muted-foreground">Saldo (R$)</Label>

@@ -1,3 +1,4 @@
+import { whatsappE164 } from "@/lib/whatsapp-phone";
 import { useState, useEffect, useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAdminAuth } from "@/hooks/useAdminAuth";
@@ -555,12 +556,12 @@ export default function AdminGestaoBMs() {
 
     setNotifyingItemId(item.id);
     try {
-      const phone = String(buyer.phone).replace(/\D/g, "");
-      const normalized = phone.startsWith("55") ? phone : `55${phone}`;
+      const normalized = whatsappE164(buyer.phone);
+      if(!normalized)throw new Error("WhatsApp inválido");
       const { error } = await supabase.functions.invoke("wapi-send", {
         body: {
           action: "send-text",
-          phone: normalized,
+          phone: "+"+normalized,
           message,
           user_id: buyer.user_id,
           event_key: "safe_bm_offer",

@@ -51,6 +51,15 @@ function isValidCNPJ(cnpj: string) {
 
 export const isValidTaxID = (v: string) => isValidCPF(v) || isValidCNPJ(v);
 
+export function normalizeWooviPhone(raw:unknown):string|undefined {
+  if(typeof raw!=="string")return undefined;
+  const s=raw.trim(), digits=s.replace(/\D/g,"");
+  if(s.startsWith("+"))return /^[1-9]\d{7,14}$/.test(digits)?`+${digits}`:undefined;
+  if(/^[1-9]\d{11,14}$/.test(digits))return `+${digits}`;
+  if(/^\d{10,11}$/.test(digits))return `+55${digits}`;
+  return undefined;
+}
+
 export async function buildWooviCustomer(
   admin: { from: (t: string) => any; auth: { admin: { getUserById: (id: string) => Promise<any> } } },
   userId: string,
@@ -76,12 +85,7 @@ export async function buildWooviCustomer(
       email = undefined;
     }
 
-    const phoneDigits = onlyDigits(p.phone);
-    const phone = phoneDigits
-      ? phoneDigits.startsWith("55")
-        ? `+${phoneDigits}`
-        : `+55${phoneDigits}`
-      : undefined;
+    const phone = normalizeWooviPhone(p.phone);
 
     const customer: WooviCustomer = { name, taxID };
     if (email) customer.email = email;

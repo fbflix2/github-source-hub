@@ -107,7 +107,7 @@ serve(async req => {
     const currentData=current?.delivery_data && typeof current.delivery_data==="object"?current.delivery_data:{};
     await admin.from("order_items").update({delivery_data:{...currentData,lauthDeliveredAt:new Date().toISOString(),lauthRecipientEmail:email}}).eq("id",itemId);
     try {
-      const phone=(owner.phone||"").replace(/\D/g,"");
+      const phone=String(owner.phone||"").trim();
       if (phone) {
         const firstName=(owner.full_name||"").split(" ")[0]||"cliente";
         await admin.functions.invoke("wapi-send",{body:{action:"send-text",phone,message:`Olá, ${firstName}! Sua compra (pedido ${order.code}) foi entregue diretamente no seu Lauth. Obrigado pela compra! _FBFlix_`}});

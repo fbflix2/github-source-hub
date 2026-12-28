@@ -1,3 +1,4 @@
+import { storedWhatsappPhone, WHATSAPP_EXAMPLE } from "@/lib/whatsapp-phone";
 import { useEffect, useState, type ReactNode } from "react";
 import type { User } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
@@ -61,9 +62,12 @@ function Verification({user,onLogout,children,impersonated}:{user:User;onLogout:
  },[state,user.id]);
  const seconds=Math.max(0,Math.ceil((resendAt-now)/1000));
  const send=async()=>{
-   if(impersonated||busy||seconds||!phone.trim())return;setBusy(true);setMessage("");
+   if(impersonated||busy||seconds||!phone.trim())return;
+   const canonical=storedWhatsappPhone(phone);
+   if(!canonical){setMessage("Informe um WhatsApp válido. Fora do Brasil, inclua + e o código do país.");return;}
+   setBusy(true);setMessage("");
    try{
-     const result=await signupWhatsappRequest({action:"send",phone});
+     const result=await signupWhatsappRequest({action:"send",phone:canonical});
      if(result.allowed===true){setState("allowed");return;}
      if(typeof result.challenge!=="string"||typeof result.phone!=="string")throw new Error("Envio não confirmado.");
      setChallenge(result.challenge);setSentPhone(result.phone);setCode("");setResendAt(Date.now()+60000);
@@ -99,8 +103,8 @@ function Verification({user,onLogout,children,impersonated}:{user:User;onLogout:
         <Button onClick={()=>setRetry(x=>x+1)} className="w-full">Tentar novamente</Button>
        </>:impersonated?<p className="text-sm text-muted-foreground">Esta conta ainda aguarda a confirmação do WhatsApp pelo próprio cliente. Encerre este acesso e utilize a prévia administrativa autorizada; não é possível enviar ou confirmar códigos em nome do cliente.</p>:<>
         <p className="text-sm text-muted-foreground">Para proteger sua conta e liberar as compras, confirme o número com um código de 6 dígitos enviado por WhatsApp.</p>
-        <label className="block space-y-2"><span className="text-sm font-medium">WhatsApp com DDD</span>
-          <Input type="tel" inputMode="tel" autoComplete="tel" placeholder="(11) 99999-9999 ou +55…" maxLength={32}
+        <label className="block space-y-2"><span className="text-sm font-medium">WhatsApp (DDD ou DDI)</span>
+          <Input type="tel" inputMode="tel" autoComplete="tel" placeholder={WHATSAPP_EXAMPLE} maxLength={32}
             value={phone} onChange={e=>{setPhone(e.target.value);setChallenge(null);setCode("");setMessage("");}} disabled={busy||!!challenge}/>
         </label>
         {!challenge?<Button onClick={()=>void send()} disabled={busy||seconds>0||!phone.trim()} className="w-full">{busy?"Enviando…":seconds>0?`Aguarde ${seconds}s`:"Enviar código no WhatsApp"}</Button>:<>

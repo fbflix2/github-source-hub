@@ -1,3 +1,4 @@
+import { whatsappE164 } from "@/lib/whatsapp-phone";
 import { useState, useEffect, useMemo } from "react";
 import {
   Loader2, Plus, Upload, Search, RefreshCw, Clock, CheckCircle2,
@@ -340,9 +341,8 @@ export default function AdminMigrados() {
              <TableBody className="divide-y divide-border text-sm">
                {filtered.map((e) => {
                  const phone = e.profile_data?.phone || null;
-                 const digits = phone?.replace(/\D/g, "") || "";
-                 const normalizedPhone = digits.length === 10 || digits.length === 11 ? "55" + digits : digits;
-                 const whatsappUrl = /^[1-9]\d{9,14}$/.test(normalizedPhone) ? `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(buildContactMessage(e.full_name))}` : null;
+                 const normalizedPhone = whatsappE164(phone) || "";
+                 const whatsappUrl = /^[1-9]\d{7,14}$/.test(normalizedPhone) ? `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(buildContactMessage(e.full_name))}` : null;
                  return (
                   <TableRow key={e.id} className="transition-colors hover:bg-muted/30">
                     <TableCell className="px-3 py-3 text-center">

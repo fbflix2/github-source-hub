@@ -1,3 +1,4 @@
+import { storedWhatsappPhone, WHATSAPP_EXAMPLE } from "@/lib/whatsapp-phone";
 import { useState, useEffect } from "react";
 import { toast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
@@ -181,6 +182,11 @@ export default function Profile() {
       return;
     }
 
+    const canonicalWhatsApp = formData.whatsapp.trim() ? storedWhatsappPhone(formData.whatsapp) : null;
+    if (formData.whatsapp.trim() && !canonicalWhatsApp) {
+      toast({ title: "WhatsApp inválido", description: "Inclua + e o código do país para números internacionais.", variant: "destructive" });
+      return;
+    }
     setSaving(true);
 
     const shouldVerify = isProfileComplete() && !verified;
@@ -198,7 +204,7 @@ export default function Profile() {
         cidade: formData.cidade,
         estado: formData.estado,
         cep: formData.cep,
-        phone: formData.whatsapp,
+        phone: canonicalWhatsApp,
         document_url: documentUrl,
         verified: shouldVerify ? true : verified,
         lauth_email: formData.lauth_email,
@@ -497,7 +503,7 @@ export default function Profile() {
                   <label className="text-[10px] uppercase font-bold text-muted-foreground ml-1">WhatsApp</label>
                   <div className="relative">
                     <span className="material-symbols-outlined absolute left-3 top-2.5 text-muted-foreground text-base">chat</span>
-                    <input type="tel" value={formData.whatsapp} onChange={(e) => setFormData({ ...formData, whatsapp: e.target.value })} placeholder="(00) 00000-0000" className="input-field pl-10 h-10 text-sm" />
+                    <input type="tel" value={formData.whatsapp} onChange={(e) => setFormData({ ...formData, whatsapp: e.target.value })} placeholder={WHATSAPP_EXAMPLE} maxLength={32} autoComplete="tel" className="input-field pl-10 h-10 text-sm" />
                   </div>
                 </div>
 
@@ -805,7 +811,7 @@ export default function Profile() {
                       supabase.functions.invoke("wapi-send", {
                         body: {
                           action: "send-text",
-                          phone: formData.whatsapp,
+                          phone: storedWhatsappPhone(formData.whatsapp) || formData.whatsapp,
                           message,
                           user_id: user.id,
                           event_key: "password_changed",

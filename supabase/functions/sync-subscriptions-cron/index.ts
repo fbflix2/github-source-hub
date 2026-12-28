@@ -479,10 +479,10 @@ Deno.serve(async (req) => {
                         console.log(`Auto-renewal SKIP ${sub.name}: reseller ${r?.id} insufficient balance (need R$${resellerDebit}, have R$${rBal})`);
                         // Notify reseller via WhatsApp (owner phone fallback)
                         try {
-                          let waPhone = (r?.support_whatsapp || "").replace(/\D/g, "");
+                          let waPhone = String(r?.support_whatsapp || "").trim();
                           if (!waPhone && r?.user_id) {
                             const { data: rp } = await sb.from("profiles").select("phone").eq("user_id", r.user_id).maybeSingle();
-                            waPhone = (rp?.phone || "").replace(/\D/g, "");
+                            waPhone = String(rp?.phone || "").trim();
                           }
                           if (waPhone) {
                             const brand = r?.brand_name || r?.company_name || "seu painel";
