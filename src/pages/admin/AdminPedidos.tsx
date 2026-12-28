@@ -93,6 +93,7 @@ const statusConfig: Record<string, { label: string; dot: string; badge: string }
   completed: { label: "Concluído", dot: "bg-green-400", badge: "bg-green-500/10 text-green-400 ring-green-500/20" },
   processing: { label: "Processando", dot: "bg-yellow-400 animate-pulse", badge: "bg-yellow-500/10 text-yellow-400 ring-yellow-500/20" },
   cancelled: { label: "Cancelado", dot: "bg-red-400", badge: "bg-red-500/10 text-red-400 ring-red-500/20" },
+  refund_pending: { label: "Estorno Pix pendente", dot: "bg-amber-400", badge: "bg-amber-500/10 text-amber-300 ring-amber-500/20" },
   refunded: { label: "Estornado", dot: "bg-purple-400", badge: "bg-purple-500/10 text-purple-300 ring-purple-500/20" },
   abandoned: { label: "Expirado", dot: "bg-orange-400", badge: "bg-orange-500/10 text-orange-400 ring-orange-500/20" },
 };
@@ -182,6 +183,9 @@ export default function AdminPedidos() {
   const [refundOpen, setRefundOpen] = useState(false);
   const [refundCreditWallet, setRefundCreditWallet] = useState(true);
   const [refundLoading, setRefundLoading] = useState(false);
+  const [pixRefundOpen,setPixRefundOpen]=useState(false);
+  const [pixRefundData,setPixRefundData]=useState<any>(null);
+  const [pixRefundBusy,setPixRefundBusy]=useState(false);
   const [exchangeItem, setExchangeItem] = useState<{ order_item_id: string; product_id: string | null; product_name: string; price: number; stock_item_id: string | null } | null>(null);
 
   useEffect(() => {
@@ -202,6 +206,19 @@ export default function AdminPedidos() {
       supabase.removeChannel(channel);
     };
   }, []);
+
+  async function handlePixRefund(mode: "preview"|"execute"|"check") {
+    if(!selectedOrder) return;
+    setPixRefundBusy(true);
+    try{
+      const {data,error}=await supabase.functions.invoke("openpix-order-refund",{body:{mode,order_id:selectedOrder.id,
+        ...(mode==="execute"?{expected_amount_cents:pixRefundData?.amount_cents,confirm_code:pixRefundData?.code}:{})}});
+      if(error||!data?.success) throw new Error(data?.error||error?.message||"Não foi possível consultar a devolução");
+      setPixRefundData(data);
+      if(mode==="execute"||mode==="check"){toast.success(data.status==="confirmed"?"Devolução Pix confirmada pela OpenPix":"Estado da devolução atualizado"); fetchOrders();}
+    }catch(e:any){toast.error(e?.message||"Falha ao consultar a OpenPix");}
+    finally{setPixRefundBusy(false);}
+  }
 
   async function handleRefundOrder() {
     if (!selectedOrder) return;
@@ -798,7 +815,10 @@ export default function AdminPedidos() {
                 </div>
               </div>
 
-              {!["refunded", "cancelled"].includes(selectedOrder.status) && (
+              {selectedOrder.payment_method === "pix" && ["completed","refund_pending","refunded"].includes(selectedOrder.status) && (
+                <div className="border-t border-border pt-4"><Button variant="outline" className="w-full" onClick={()=>{setPixRefundData(null);setPixRefundOpen(true);void handlePixRefund("preview");}}><Undo2 className="w-4 h-4 mr-2" /> Devolver Pix pela OpenPix / consultar</Button></div>
+              )}
+              {!["refunded", "cancelled","refund_pending"].includes(selectedOrder.status) && (
                 <div className="border-t border-border pt-4">
                   <Button
                     variant="outline"
@@ -809,12 +829,27 @@ export default function AdminPedidos() {
                     }}
                   >
                     <Undo2 className="w-4 h-4 mr-2" />
-                    Estornar e devolver ao estoque
+                    Estornar para carteira / manual
                   </Button>
                 </div>
               )}
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={pixRefundOpen} onOpenChange={v=>!pixRefundBusy&&setPixRefundOpen(v)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Devolução Pix pela OpenPix</DialogTitle></DialogHeader>
+          <div className="space-y-4 text-sm">
+            <p>Devolve ao pagador original, sem creditar a carteira da FBFLIX. A devolução é irreversível após confirmação. Os produtos permanecem bloqueados e o estoque precisa ser conferido antes de nova venda.</p>
+            {pixRefundData&&<><p>Pedido <strong>{pixRefundData.code}</strong> — R$ {(pixRefundData.amount_cents/100).toFixed(2).replace(".",",")}</p><p>Situação: <strong>{{not_started:"Disponível para devolução",reserved:"Solicitação reservada",processing:"Em processamento",unknown:"Aguardando conciliação",confirmed:"Confirmado",failed:"Não confirmado",IN_PROCESSING:"Em processamento",CONFIRMED:"Confirmado"}[pixRefundData.status as string] || pixRefundData.status}</strong></p>
+              {pixRefundData.receipt_url&&<a href={pixRefundData.receipt_url} target="_blank" rel="noreferrer" className="text-primary underline">Abrir comprovante oficial em PDF</a>}
+              {pixRefundData.notice_status&&<p>WhatsApp: {pixRefundData.notice_status}</p>}</>}
+            <div className="flex flex-wrap justify-end gap-2"><Button variant="outline" disabled={pixRefundBusy} onClick={()=>void handlePixRefund("check")}>Consultar devolução</Button>
+            {pixRefundData&&["not_started","reserved","processing","unknown"].includes(pixRefundData.status)&&<Button disabled={pixRefundBusy} onClick={()=>void handlePixRefund("execute")}>Confirmar devolução Pix</Button>}
+            {pixRefundBusy&&<Loader2 className="animate-spin size-5"/>}</div>
+          </div>
         </DialogContent>
       </Dialog>
 
