@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { adminProxyAuthorized, proxyError } from "../_shared/proxy-security.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -64,6 +65,7 @@ Deno.serve(async (req) => {
     const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
     const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+    if(req.method!=="POST"||!await adminProxyAuthorized(req,admin)) return proxyError("Acesso negado",403,corsHeaders);
 
     let body: any = {};
     try { body = await req.json(); } catch {}
@@ -386,7 +388,7 @@ Deno.serve(async (req) => {
             if (webshareProxyId && (sub.type === "webshare" || sub.type === "proxyfbflix")) {
               try {
                 const deleteResp = await admin.functions.invoke("proxyfbflix-api", {
-                  body: { action: "internal-delete-webshare-proxy", webshare_proxy_id: webshareProxyId },
+                  body: { action: "internal-delete-webshare-proxy", subscription_id: sub.id },
                 });
                 deleteResult = deleteResp.data?.success ? "deleted" : (deleteResp.data?.error || "failed");
                 console.log(`[proxy-lifecycle] Delete proxy ${webshareProxyId}: ${deleteResult}`);
