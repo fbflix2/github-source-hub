@@ -260,7 +260,7 @@ DECLARE pay public.payments%ROWTYPE; p public.profiles%ROWTYPE; r public.reselle
 BEGIN
   SELECT * INTO pay FROM public.payments WHERE id=p_payment FOR UPDATE;
   IF NOT FOUND OR pay.order_id IS NOT NULL OR pay.gateway IS DISTINCT FROM p_gateway
-     OR p_gateway NOT IN ('openpix','mercadopago') OR pay.amount IS DISTINCT FROM p_amount
+     OR p_gateway NOT IN ('openpix','mercadopago','stripe') OR pay.amount IS DISTINCT FROM p_amount
      OR p_amount IS NULL OR p_amount<=0 OR p_amount>='Infinity'::numeric
      OR nullif(trim(p_reference),'') IS NULL OR pay.gateway_reference IS DISTINCT FROM p_reference
      OR coalesce(pay.metadata->>'type','wallet_recharge')<>'wallet_recharge' THEN RETURN 'review'; END IF;
