@@ -1,4 +1,6 @@
+import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { adminProxyAuthorized, activeProxyUser, proxyIsAdmin, proxyError, eligibleProxySubscription, proxyHeld, assertProxyProductOrder, ensureProxyPurchasePaid, paidProxyClaim, completeProxyClaim, paidProxyOrder, reserveProxyRenewal, completeProxyRenewal } from "../_shared/proxy-security.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -262,9 +264,10 @@ async function getAssignedProxyIds(supabase: any, userId?: string) {
     const { data, error } = await supabase
       .from("subscriptions")
       .select("user_id, raw_data")
-      .in("status", liveStatuses)
+      .or(`status.in.(${liveStatuses.join(",")}),raw_data->>security_hold.eq.true`)
       .range(from, from + PAGE_SIZE - 1);
-    if (error || !data || data.length === 0) break;
+    if (error) throw new Error("Falha ao verificar inventário de proxy");
+    if (!data || data.length === 0) break;
     existSubs.push(...data);
     if (data.length < PAGE_SIZE) break;
   }
@@ -342,107 +345,16 @@ Deno.serve(async (req) => {
     // SECTION: INTERNAL ADMIN ALLOCATE (no user JWT needed)
     bodyText = await req.text();
     const bodyClone = JSON.parse(bodyText || "{}");
-
-    if (bodyClone.action === "internal-allocate-proxy") {
-      const supabaseInternal = createClient(
-        Deno.env.get("SUPABASE_URL")!,
-        Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
-      );
-
-      const { target_user_id, quantity: iqty, product_id: iProdId, order_id: iOrderId, country_code: iCountry } = bodyClone;
-      if (!target_user_id) throw new Error("target_user_id é obrigatório");
-      const qty = iqty || 1;
-      const targetCountry = iCountry?.toUpperCase() || "US";
-
-      // Get assigned proxy IDs and IPs
-      const { assignedIds, assignedIPs, userIPs } = await getAssignedProxyIds(supabaseInternal, target_user_id);
-
-      // Efficient search: stop as soon as we find enough proxies
-      const available: any[] = [];
-      let pg = 1;
-      while (available.length < qty) {
-        let url = `/proxy/list/?mode=direct&page=${pg}&page_size=250`;
-        if (targetCountry) url += `&country_code=${targetCountry}`;
-        
-        const resp = await webFetch(url, WEBSHARE_API_KEY);
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(`Webshare API error [${resp.status}]`);
-        
-        const results = data.results || [];
-        if (results.length === 0) break;
-
-        for (const p of results) {
-          const isAssigned = assignedIds.has(String(p.id)) || assignedIPs.has(String(p.proxy_address));
-          const isPreviouslyUsed = userIPs.has(String(p.proxy_address));
-
-          if (p.valid && !isAssigned && !isPreviouslyUsed) {
-            available.push(p);
-            // Track what we just picked to avoid duplicates within this same batch
-            assignedIds.add(String(p.id));
-            assignedIPs.add(String(p.proxy_address));
-            
-            if (available.length >= qty) break;
-          }
-        }
-        
-        if (!data.next) break;
-        pg++;
-      }
-
-      if (available.length < qty) throw new Error(`Apenas ${available.length} proxies ${targetCountry} disponíveis, precisa de ${qty}`);
-
-      const allocated: any[] = [];
-      for (let i = 0; i < qty; i++) {
-        const proxy = available[i];
-        const startDate = new Date();
-        const endDate = new Date(startDate);
-        endDate.setDate(endDate.getDate() + 30);
-        const subName = `WS-${Date.now().toString(36).toUpperCase()}${i > 0 ? `-${i}` : ''}`;
-
-        const { error: allocationError } = await supabaseInternal.from("subscriptions").insert({
-          user_id: target_user_id,
-          name: subName,
-          type: "proxyfbflix",
-          status: "active",
-          start_date: startDate.toISOString(),
-          end_date: endDate.toISOString(),
-          product_id: iProdId || null,
-          auto_renew: false,
-          raw_data: {
-            fbflix_proxy_id: proxy.id,
-            proxy_address: proxy.proxy_address,
-            port: proxy.port,
-            username: proxy.username,
-            password: proxy.password,
-            country_code: proxy.country_code,
-            city_name: proxy.city_name,
-            provider: "proxyfbflix",
-            exchange_quota_free: 2,
-            exchange_quota_pay: 0,
-            admin_allocated: true,
-          },
-        });
-        if (allocationError) throw new Error(allocationError.code === "23505" ? "Proxy já reservado para outro cliente. Refaça a alocação com outro IP." : "Falha ao reservar proxy: " + allocationError.message);
-        allocated.push({ name: subName, ip: proxy.proxy_address, port: proxy.port, country: proxy.country_code });
-      }
-
-      // Mark order items as fulfilled
-      if (iOrderId) {
-        const { data: ois } = await supabaseInternal.from("order_items").select("id").eq("order_id", iOrderId);
-        if (ois) {
-          for (const oi of ois) {
-            await supabaseInternal.from("order_items").update({
-              delivery_data: { type: "webshare_proxy", fulfilled: true, count: qty, admin_allocated: true },
-            }).eq("id", oi.id);
-          }
-        }
-      }
-
-      console.log(`[internal-allocate] Allocated ${qty} ${targetCountry} proxies to ${target_user_id}`);
-      return new Response(JSON.stringify({ success: true, allocated }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    if (req.method !== "POST") return proxyError("Método inválido",405,corsHeaders);
+    if (typeof bodyClone.action!=="string") return proxyError("Ação inválida",400,corsHeaders);
+    if (bodyClone.action==="internal-delete-webshare-proxy-noauth") return proxyError("Ação desativada por segurança",403,corsHeaders);
+    if (bodyClone.action.startsWith("internal-")) {
+      const gate=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      if(!await adminProxyAuthorized(req,gate)) return proxyError("Acesso negado",403,corsHeaders);
     }
+
+    // Retire untracked allocation; use paid allocation or audited admin sale.
+    if (bodyClone.action === "internal-allocate-proxy") return proxyError("Informe pedido autorizado",403,corsHeaders);
 
     // SECTION: INTERNAL: UPDATE SUBSCRIPTION (no user JWT needed)
     if (bodyClone.action === "internal-allocate-included-proxy") {
@@ -459,7 +371,7 @@ Deno.serve(async (req) => {
         .select("id, user_id, reseller_id, status")
         .eq("id", incOrderId)
         .maybeSingle();
-      if (!incOrder) throw new Error("Pedido não encontrado");
+      if (!incOrder || !await paidProxyOrder(supabaseInternal,incOrderId)) throw new Error("Pedido sem pagamento autorizado");
 
       const { data: incItems } = await supabaseInternal
         .from("order_items")
@@ -475,13 +387,15 @@ Deno.serve(async (req) => {
         if (!bundleProductId || perUnit <= 0) continue;
 
         const needed = perUnit * Math.max(1, Number(oi.quantity || 1));
+        const claim=await paidProxyClaim(supabaseInternal,{userId:incOrder.user_id,orderId:incOrderId,productId:bundleProductId,quantity:needed,kind:"included",itemId:oi.id});
+        if(claim.already_allocated) continue;
 
         // Idempotency: count subscriptions already created for this order item
         const { data: existingSubs } = await supabaseInternal
           .from("subscriptions")
           .select("id, raw_data")
           .eq("user_id", incOrder.user_id)
-          .in("status", ["active", "expiring"]);
+          .or("status.in.(active,expiring),raw_data->>security_hold.eq.true");
         const alreadyCount = (existingSubs || []).filter(
           (s: any) => String((s.raw_data || {}).included_order_item_id || "") === String(oi.id)
         ).length;
@@ -524,7 +438,7 @@ Deno.serve(async (req) => {
           endDate.setDate(endDate.getDate() + 30);
           const subName = `WS-${Date.now().toString(36).toUpperCase()}${i > 0 ? `-${i + 1}` : ""}`;
 
-          await supabaseInternal.from("subscriptions").insert({
+          const {error:bundleInsertError}=await supabaseInternal.from("subscriptions").insert({
             user_id: incOrder.user_id,
             name: subName,
             type: "proxyfbflix",
@@ -553,9 +467,11 @@ Deno.serve(async (req) => {
               reseller_id: (incOrder as any).reseller_id ?? null,
             },
           });
-          results.push({ name: subName, ip: proxy.proxy_address, port: proxy.port });
+          if(bundleInsertError) throw new Error("Falha ao reservar proxy incluído");
+          results.push({ name: subName });
         }
 
+        if(pool.length>=missingCount) await completeProxyClaim(supabaseInternal, incOrderId, oi.id,"included");
         if (pool.length < missingCount) {
           await supabaseInternal.from("notifications").insert({
             title: "Proxy incluso pendente",
@@ -623,24 +539,6 @@ Deno.serve(async (req) => {
       });
     }
 
-    if (bodyClone.action === "internal-delete-webshare-proxy-noauth") {
-      const { fbflix_proxy_id } = bodyClone;
-      if (!fbflix_proxy_id) throw new Error("fbflix_proxy_id é obrigatório");
-      const resp = await webFetch(`/proxy/list/${fbflix_proxy_id}/`, WEBSHARE_API_KEY, "DELETE");
-      if (resp.status !== 204 && resp.status !== 404) {
-        const text = await resp.text();
-        throw new Error(`Webshare delete error [${resp.status}]: ${text.slice(0, 200)}`);
-      }
-      const supabaseInternal2 = createClient(
-        Deno.env.get("SUPABASE_URL")!,
-        Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
-      );
-      await supabaseInternal2.from("subscriptions").delete().eq("raw_data->>fbflix_proxy_id", fbflix_proxy_id);
-      return new Response(JSON.stringify({ success: true, fbflix_proxy_id, status: resp.status }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
     const authHeader = req.headers.get("Authorization");
     if (!authHeader?.startsWith("Bearer ")) {
       return new Response(JSON.stringify({ error: "Missing authorization" }), {
@@ -664,6 +562,7 @@ Deno.serve(async (req) => {
     const serviceRoleKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "").trim();
     const isServiceRole = serviceRoleKey.length > 0 && token === serviceRoleKey;
     let user: any = null;
+    let verifiedUserJwt=false;
     if (!isServiceRole) {
       const { data: { user: authUser }, error: authError } = await supabase.auth.getUser(token);
       
@@ -694,10 +593,40 @@ Deno.serve(async (req) => {
         console.log(`[webshare-api] Authenticated via B2B Token for user ${user.id}`);
       } else {
         user = authUser;
+        verifiedUserJwt=true;
       }
+      if(!await activeProxyUser(supabaseAdmin,user?.id)) return proxyError("Conta indisponível",403,corsHeaders);
+      if(user?.banned_until && new Date(user.banned_until).getTime()>Date.now()) return proxyError("Conta indisponível",403,corsHeaders);
+      const signupDenied=await signupWhatsAppGuard(user.id,corsHeaders); if(signupDenied)return signupDenied;
     }
 
-    const { action, ...params } = bodyClone;
+    let { action, ...params } = bodyClone;
+    const callerAdmin=isServiceRole || (verifiedUserJwt && await proxyIsAdmin(supabaseAdmin,user?.id));
+    // B2B customer APIs expose only that account's live, non-quarantined assets.
+    if(!callerAdmin && action==="get-proxy-list") {
+      const {data,error}=await supabaseAdmin.from("subscriptions").select("id,name,status,start_date,end_date,raw_data").eq("user_id",user.id).eq("type","proxyfbflix").in("status",["active","expiring"]);
+      if(error) return proxyError("Não foi possível consultar os proxies",503,corsHeaders);
+      const all=(data||[]).filter(eligibleProxySubscription).filter((s:any)=>new Date(s.end_date).getTime()>Date.now()).map((s:any)=>({
+        id:s.id,name:s.name,proxy_address:s.raw_data?.proxy_address,port:s.raw_data?.port,username:s.raw_data?.username,password:s.raw_data?.password,country_code:s.raw_data?.country_code,city_name:s.raw_data?.city_name,valid:true
+      }));
+      const size=Math.max(1,Math.min(250,Math.trunc(Number(params.page_size)||250))),page=Math.max(1,Math.trunc(Number(params.page)||1));
+      return new Response(JSON.stringify({count:all.length,results:all.slice((page-1)*size,page*size),next:page*size<all.length?page+1:null,previous:page>1?page-1:null}),{headers:{...corsHeaders,"Content-Type":"application/json","Cache-Control":"no-store"}});
+    }
+    if(!callerAdmin && action==="get-bandwidth-stats") {
+      const {data,error}=await supabaseAdmin.from("proxy_usage_logs").select("bytes_downloaded,bytes_uploaded,period_start,period_end").eq("user_id",user.id).order("period_start",{ascending:false}).limit(1000);
+      if(error)return proxyError("Não foi possível consultar o uso",503,corsHeaders);
+      const rows=data||[];
+      return new Response(JSON.stringify({coverage:"local_records",no_data:rows.length===0,partial:true,bytes_downloaded:rows.reduce((n:number,x:any)=>n+Number(x.bytes_downloaded||0),0),bytes_uploaded:rows.reduce((n:number,x:any)=>n+Number(x.bytes_uploaded||0),0),results:rows}),{headers:{...corsHeaders,"Content-Type":"application/json","Cache-Control":"no-store"}});
+    }
+    const supplierWide=new Set(["get-profile","get-subscription","get-plan","get-proxy-list","get-all-proxies","get-proxy-config","get-bandwidth-stats","get-rotating-credentials","get-ip-auth","replace-proxy","get-usage-stats","backfill-rotating-credentials","admin-allocate-proxy","admin-update-subscription","admin-maintenance-exchange"]);
+    if(supplierWide.has(action) && !callerAdmin) return proxyError("Acesso restrito à administração",403,corsHeaders);
+    if(action==="purchase-proxy-with-balance") {
+      const owned=await assertProxyProductOrder(supabaseAdmin,{userId:user?.id,orderId:params.order_id,productId:params.product_id,quantity:params.quantity,kind:"direct"});
+      await ensureProxyPurchasePaid(supabaseAdmin,{userId:user.id,orderId:owned.order.id,requireExistingPayment:params.skip_balance_debit===true});
+      params.product_id=owned.product.id;
+      params.quantity=owned.quantity;
+      action="allocate-proxy-for-paid-order";
+    }
     console.log(`[webshare-api] action=${action} user=${user?.id || 'service-role'}`);
 
     // SECTION: GET PROFILE
@@ -851,7 +780,7 @@ Deno.serve(async (req) => {
         .from("subscriptions")
         .select("id, user_id, raw_data, name, profiles(full_name, email)")
         .in("type", ["proxyfbflix", "webshare"])
-        .in("status", ["active", "expiring"]);
+        .or("status.in.(active,expiring),raw_data->>security_hold.eq.true");
 
       const enriched = Array.from(proxyMap.entries()).map(([proxyId, consumption]) => {
         const sub = subs?.find(s => String((s.raw_data as any)?.fbflix_proxy_id) === proxyId);
@@ -979,242 +908,6 @@ Deno.serve(async (req) => {
 
     // SECTION: PURCHASE PROXY WITH BALANCE
     // Assigns an unassigned Webshare proxy to the customer, debits balance, creates subscription
-    if (action === "purchase-proxy-with-balance") {
-      const { order_id, total, product_id, quantity: purchaseQty, target_city } = params as {
-        order_id: string;
-        total: number;
-        product_id?: string;
-        quantity?: number;
-        target_city?: string;
-      };
-      const qty = purchaseQty || 1;
-
-      if (!order_id || total === undefined) {
-        throw new Error("order_id e total são obrigatórios");
-      }
-
-      // 1. Get user's balance
-      const { data: profile, error: profileErr } = await supabaseAdmin
-        .from("profiles")
-        .select("balance")
-        .eq("user_id", user.id)
-        .single();
-
-      if (profileErr || !profile) throw new Error("Perfil não encontrado");
-      if (profile.balance < total) throw new Error("Saldo insuficiente");
-
-      // 1.4 Inherit reseller_id from the order (so it shows in the reseller's dashboard)
-      let orderResellerId: string | null = null;
-      try {
-        const { data: orderRow } = await supabaseAdmin
-          .from("orders")
-          .select("reseller_id")
-          .eq("id", order_id)
-          .maybeSingle();
-        orderResellerId = (orderRow as any)?.reseller_id ?? null;
-      } catch (_) { /* noop */ }
-
-      // 1.5. Determine target country from product tags or name
-      let targetCountryCode: string | null = null;
-      if (product_id) {
-        const { data: productData } = await supabaseAdmin
-          .from("products")
-          .select("name, tags")
-          .eq("id", product_id)
-          .single();
-
-        if (productData) {
-          targetCountryCode = detectCountryFromProduct(productData);
-        }
-      }
-      
-      console.log(`[webshare-api] Target country for allocation: ${targetCountryCode || "any"}`);
-
-      // If user explicitly chose a US selection, override country to US
-      const US_CITIES = ["new york","los angeles","chicago","miami","dallas","atlanta","seattle","san francisco","houston","phoenix"];
-      if (target_city === "all_us" || (target_city && US_CITIES.includes(target_city.toLowerCase()))) {
-        targetCountryCode = "US";
-        console.log(`[webshare-api] Country overridden to US based on user city selection`);
-      }
-
-      // 2. Get already-assigned proxy IDs from local subscriptions (optimized fetch)
-      const { data: existingSubs } = await supabaseAdmin
-        .from("subscriptions")
-        .select("raw_data")
-        .in("type", ["proxyfbflix", "webshare"])
-        .in("status", ["active", "expiring"]);
-
-      const assignedIds = new Set<string>();
-      for (const sub of (existingSubs || [])) {
-        const raw = (sub.raw_data || {}) as Record<string, any>;
-        const pid = raw.fbflix_proxy_id || raw.webshare_proxy_id;
-        if (pid) assignedIds.add(String(pid));
-      }
-
-      // 3. Fetch Webshare proxies with filtering and early exit
-      async function findAvailableProxies(country?: string | null, city?: string | null) {
-        const found: any[] = [];
-        let page = 1;
-        const normalizedTargetCity = city && city !== "all" && city !== "all_us"
-          ? city.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, "")
-          : null;
-
-        while (true) {
-          // Webshare API supports filtering by country_code
-          let url = `/proxy/list/?mode=direct&page=${page}&page_size=250`;
-          if (country) url += `&country_code=${country}`;
-          console.log(`[webshare-api] Fetching proxies from: ${url}`);
-
-          const resp = await webFetch(url, WEBSHARE_API_KEY);
-          const data = await resp.json();
-          if (!resp.ok) throw new Error(`Erro ao buscar proxies Webshare`);
-          
-          const results = data.results || [];
-          if (results.length === 0) break;
-
-          for (const p of results) {
-            if (!p.valid || assignedIds.has(String(p.id))) continue;
-            if (country && p.country_code !== country) continue;
-            
-            if (normalizedTargetCity) {
-              const pCity = (p.city_name || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, "");
-              if (pCity !== normalizedTargetCity) continue;
-            }
-            
-            found.push(p);
-            if (found.length >= qty) return found;
-          }
-
-          if (!data.next) break;
-          page++;
-        }
-        return found;
-      }
-
-      console.log(`[webshare-api] Searching for proxies: country=${targetCountryCode || 'any'}, city=${target_city || 'any'}`);
-      
-      // Try with city filter first
-      let available = await findAvailableProxies(targetCountryCode, target_city);
-
-      
-      if (available.length < qty) {
-        if (target_city && target_city !== "all" && target_city !== "all_us") {
-          console.log(`[webshare-api] No availability for city "${target_city}", falling back to country "${targetCountryCode || 'BR'}"`);
-          available = await findAvailableProxies(targetCountryCode || "BR", "all");
-        }
-        
-        if (available.length < qty) {
-          throw new Error(`Apenas ${available.length} proxy(s) disponível(is), mas ${qty} foram solicitados.`);
-        }
-      }
-
-      // 5. Allocate qty proxies
-      const allocatedProxies = available.slice(0, qty);
-      const startDate = new Date();
-      const endDate = new Date(startDate);
-      endDate.setDate(endDate.getDate() + 30);
-
-      const subscriptionNames: string[] = [];
-
-      for (const assignedProxy of allocatedProxies) {
-        const subName = `WS-${Date.now().toString(36).toUpperCase()}${allocatedProxies.length > 1 ? '-' + (subscriptionNames.length + 1) : ''}`;
-        subscriptionNames.push(subName);
-
-        const { error: subErr } = await supabaseAdmin.from("subscriptions").insert({
-          user_id: user.id,
-          name: subName,
-          type: "proxyfbflix",
-          status: "active",
-          start_date: startDate.toISOString(),
-          end_date: endDate.toISOString(),
-          product_id: product_id || null,
-          auto_renew: false,
-          reseller_id: orderResellerId,
-          raw_data: {
-            fbflix_proxy_id: assignedProxy.id,
-            proxy_address: assignedProxy.proxy_address,
-            port: assignedProxy.port,
-            username: assignedProxy.username,
-            password: assignedProxy.password,
-            country_code: assignedProxy.country_code,
-            city_name: assignedProxy.city_name,
-            provider: "proxyfbflix",
-            exchange_quota_free: 2,
-            exchange_quota_pay: 0,
-            order_id: order_id,
-            reseller_id: orderResellerId,
-          },
-        });
-
-        if (subErr) throw new Error(`Erro ao criar assinatura: ${subErr.message}`);
-        console.log(`[webshare-api] Proxy ${assignedProxy.id} assigned to user ${user.id}`);
-      }
-
-      // 6. Debit balance (full total for all proxies)
-      const newBalance = profile.balance - total;
-      await supabaseAdmin
-        .from("profiles")
-        .update({ balance: newBalance })
-        .eq("user_id", user.id);
-
-      // 7. Record wallet transaction
-      const { data: orderData } = await supabaseAdmin
-        .from("orders")
-        .select("code")
-        .eq("id", order_id)
-        .single();
-
-      await supabaseAdmin.from("wallet_transactions").insert({
-        user_id: user.id,
-        type: "purchase",
-        title: `Compra #${orderData?.code || order_id}`,
-        amount: -total,
-        balance_after: newBalance,
-        reference_id: order_id,
-      });
-
-      // 8. Update order status
-      await supabaseAdmin
-        .from("orders")
-        .update({
-          status: "completed",
-          payment_method: "saldo",
-          total,
-        })
-        .eq("id", order_id);
-
-      // 9. Notify admin
-      const productLabel = product_id
-        ? (await supabaseAdmin.from("products").select("name").eq("id", product_id).single())?.data?.name || "Proxy"
-        : "Proxy Fbflix";
-      const clientName = (await supabaseAdmin.from("profiles").select("full_name").eq("user_id", user.id).single())?.data?.full_name || "Cliente";
-
-      const proxyList = allocatedProxies.map(p => `${p.proxy_address}:${p.port}`).join(", ");
-      await supabaseAdmin.from("notifications").insert({
-        title: `${productLabel} Vendido (x${qty})`,
-        message: `${clientName} • R$ ${Number(total).toFixed(2)} • ${proxyList} • Pedido #${orderData?.code || ""}`,
-        type: "order",
-        global: true,
-      });
-
-      return new Response(JSON.stringify({
-        success: true,
-        quantity: qty,
-        subscriptions: subscriptionNames,
-        proxies: allocatedProxies.map(p => ({
-          ip: p.proxy_address,
-          port: p.port,
-          username: p.username,
-          password: p.password,
-        })),
-      }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    // SECTION: ALLOCATE PROXY FOR AN ALREADY-PAID ORDER
-    // Used when the checkout already debited the wallet (mixed carts / bumps).
-    // Does NOT debit balance and does NOT change order totals.
     if (action === "allocate-proxy-for-paid-order") {
       const { order_id, product_id: paidProductId, quantity: paidQty, target_city: paidCity } = params as {
         order_id: string;
@@ -1224,7 +917,8 @@ Deno.serve(async (req) => {
       };
 
       if (!order_id) throw new Error("order_id é obrigatório");
-      const qty = paidQty && paidQty > 0 ? paidQty : 1;
+      if(!paidProductId || !Number.isInteger(Number(paidQty)) || Number(paidQty)<1 || Number(paidQty)>100) throw new Error("Produto e quantidade válidos são obrigatórios");
+      const qty=Number(paidQty);
 
       const { data: orderRow } = await supabaseAdmin
         .from("orders")
@@ -1234,18 +928,17 @@ Deno.serve(async (req) => {
 
       if (!orderRow) throw new Error("Pedido não encontrado");
 
-      const { data: callerIsAdmin } = await supabaseAdmin.rpc("has_role", { _user_id: user.id, _role: "admin" });
-      if (orderRow.user_id !== user.id && !callerIsAdmin) throw new Error("Acesso negado");
-      if (!["completed", "processing", "pending_fulfillment"].includes(String(orderRow.status))) {
-        throw new Error("Pedido não está pago");
-      }
+      if(orderRow.user_id!==user?.id&&!callerAdmin) throw new Error("Acesso negado");
+      if(!await activeProxyUser(supabaseAdmin,orderRow.user_id)) throw new Error("Cliente indisponível");
+      const allocationClaim=await paidProxyClaim(supabaseAdmin,{userId:orderRow.user_id,orderId:order_id,productId:paidProductId,quantity:qty,kind:"direct"});
+      if(allocationClaim.already_allocated) return new Response(JSON.stringify({success:true,already_allocated:true,quantity:allocationClaim.quantity}),{headers:{...corsHeaders,"Content-Type":"application/json"}});
 
       // Idempotency: never allocate twice for the same order/product
       const { data: existingForOrder } = await supabaseAdmin
         .from("subscriptions")
         .select("id, name, product_id, raw_data")
         .eq("user_id", orderRow.user_id)
-        .in("status", ["active", "expiring"]);
+        .or("status.in.(active,expiring),raw_data->>security_hold.eq.true");
 
       const already = (existingForOrder || []).filter((s: any) => {
         const raw = (s.raw_data || {}) as Record<string, any>;
@@ -1340,7 +1033,7 @@ Deno.serve(async (req) => {
         });
         if (insErr) throw new Error(`Erro ao criar assinatura: ${insErr.message}`);
         paidAssigned.add(String(proxy.id));
-        allocatedPaid.push({ name: subName, ip: proxy.proxy_address, port: proxy.port });
+        allocatedPaid.push({ name: subName, ip: proxy.proxy_address, port: proxy.port, ...(user?.id===orderRow.user_id?{username:proxy.username,password:proxy.password}:{}) });
       }
 
       if (paidProductId) {
@@ -1353,7 +1046,8 @@ Deno.serve(async (req) => {
         }
       }
 
-      return new Response(JSON.stringify({ success: true, allocated: allocatedPaid }), {
+      await completeProxyClaim(supabaseAdmin,order_id,paidProductId,"direct");
+      return new Response(JSON.stringify({ success: true, allocated: allocatedPaid, quantity:qty, subscriptions:allocatedPaid.map(p=>p.name), proxies:allocatedPaid }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
@@ -1373,7 +1067,14 @@ Deno.serve(async (req) => {
       const { data: isAdmin } = await supabaseAdmin.rpc("has_role", { _user_id: user.id, _role: "admin" });
       if (!isAdmin) throw new Error("Acesso negado: apenas administradores");
 
-      const qty = allocQty || 1;
+      if(!allocOrderId||!allocProductId) throw new Error("Pedido e produto são obrigatórios");
+      const {data:manualOrder}=await supabaseAdmin.from("orders").select("id,user_id,status,total").eq("id",allocOrderId).maybeSingle();
+      if(!manualOrder||manualOrder.user_id!==target_user_id||!["paid","completed","delivered","pending_fulfillment"].includes(manualOrder.status)||Number(manualOrder.total)<0) throw new Error("Venda manual inválida");
+      const {data:manualItems,error:manualItemsErr}=await supabaseAdmin.from("order_items").select("id,quantity,delivery_data").eq("order_id",allocOrderId).eq("product_id",allocProductId);
+      const qty=(manualItems||[]).reduce((n,i)=>n+Number(i.quantity||0),0);
+      if(manualItemsErr||!qty||qty!==Number(allocQty)||qty>100) throw new Error("Quantidade não corresponde à venda");
+      if(manualItems?.some(i=>i.delivery_data?.fulfilled===true)) throw new Error("Pedido já entregue");
+      if(!await activeProxyUser(supabaseAdmin,target_user_id)) throw new Error("Cliente indisponível");
       
       // Determine target country from product or explicit param
       let targetCountry = adminCountryCode?.toUpperCase() || null;
@@ -1427,7 +1128,7 @@ Deno.serve(async (req) => {
         endDate.setDate(endDate.getDate() + 30);
         const subName = `WS-${Date.now().toString(36).toUpperCase()}${i > 0 ? `-${i}` : ''}`;
 
-        await supabaseAdmin.from("subscriptions").insert({
+        const {error:adminAllocationError}=await supabaseAdmin.from("subscriptions").insert({
           user_id: target_user_id,
           name: subName,
           type: "proxyfbflix",
@@ -1447,13 +1148,17 @@ Deno.serve(async (req) => {
             provider: "proxyfbflix",
             exchange_quota_free: 2,
             exchange_quota_pay: 0,
+            order_id: allocOrderId,
+            admin_allocated: true,
           },
         });
+        if(adminAllocationError) throw new Error("Falha na entrega do proxy");
+        aAssignedIds.add(String(proxy.id));
         allocated.push({ name: subName, ip: proxy.proxy_address, port: proxy.port });
       }
 
       if (allocOrderId) {
-        const { data: ois } = await supabaseAdmin.from("order_items").select("id").eq("order_id", allocOrderId);
+        const { data: ois } = await supabaseAdmin.from("order_items").select("id").eq("order_id", allocOrderId).eq("product_id",allocProductId);
         if (ois) {
           for (const oi of ois) {
             await supabaseAdmin.from("order_items").update({
@@ -1529,9 +1234,10 @@ Deno.serve(async (req) => {
         .eq("type", "proxyfbflix")
         .maybeSingle();
 
-      if (subErr || !subRow) throw new Error("Assinatura não encontrada");
+      if (subErr || !eligibleProxySubscription(subRow)) throw new Error("Assinatura indisponível");
 
       if (!isServiceRole && subRow.user_id !== user?.id) {
+        if(!verifiedUserJwt) throw new Error("Sem permissão");
         const { data: isStaff } = await supabaseAdmin.rpc("is_staff", { _user_id: user?.id });
         if (!isStaff) throw new Error("Sem permissão");
       }
@@ -1561,7 +1267,7 @@ Deno.serve(async (req) => {
           .from("subscriptions")
           .select("raw_data")
           .eq("type", "proxyfbflix")
-          .in("status", ["active", "expiring"])
+          .or("status.in.(active,expiring),raw_data->>security_hold.eq.true")
           .neq("id", subscription_id);
 
         const assignedIds = new Set<string>();
@@ -1667,11 +1373,12 @@ Deno.serve(async (req) => {
       const { data: subRows, error: subErr } = await subQuery;
       const subRow = subRows?.[0];
 
-      if (subErr || !subRow) {
+      if (subErr || !eligibleProxySubscription(subRow)) {
         console.error(`[webshare-exchange] Subscription not found for ${subscription_id}`);
         throw new Error("Assinatura não encontrada");
       }
       if (!isServiceRole && subRow.user_id !== user?.id) {
+        if(!verifiedUserJwt) throw new Error("Sem permissão");
         const { data: isStaff } = await supabaseAdmin.rpc("is_staff", { _user_id: user?.id });
         if (!isStaff) throw new Error("Sem permissão");
       }
@@ -1687,16 +1394,15 @@ Deno.serve(async (req) => {
       }
 
       // Identify which proxy to replace
-      let targetProxyId = proxy_id || raw.fbflix_proxy_id || raw.webshare_proxy_id;
+      let targetProxyId = raw.fbflix_proxy_id || raw.webshare_proxy_id;
       let targetProxyAddress = raw.proxy_address;
       
       const proxiesData = raw.proxies?.data || [];
-      if (proxy_id && Array.isArray(proxiesData)) {
-        const found = proxiesData.find((p: any) => String(p.id) === String(proxy_id));
-        if (found) {
-          targetProxyAddress = found.proxy_address || found.ip || found.code?.split(':')[0];
-          targetProxyId = found.id;
-        }
+      if(proxy_id&&String(proxy_id)!==String(targetProxyId)) {
+        const found=Array.isArray(proxiesData)?proxiesData.find((p:any)=>String(p.id)===String(proxy_id)):null;
+        if(!found) throw new Error("Proxy não pertence à assinatura");
+        targetProxyAddress=found.proxy_address||found.ip||found.code?.split(":")[0];
+        targetProxyId=found.id;
       }
 
       let targetCountry = overrideCountry ? overrideCountry.toUpperCase() : (raw.country_code ? String(raw.country_code).toUpperCase() : null);
@@ -2013,7 +1719,7 @@ Deno.serve(async (req) => {
                 .from("subscriptions")
                 .select("raw_data")
                 .eq("type", "proxyfbflix")
-                .in("status", ["active", "expiring"])
+                .or("status.in.(active,expiring),raw_data->>security_hold.eq.true")
                 .neq("id", maintSubId);
 
               const otherIds = new Set<string>();
@@ -2063,7 +1769,7 @@ Deno.serve(async (req) => {
             .from("subscriptions")
             .select("raw_data")
             .eq("type", "proxyfbflix")
-            .in("status", ["active", "expiring"])
+            .or("status.in.(active,expiring),raw_data->>security_hold.eq.true")
             .neq("id", maintSubId);
 
           const assignedIds = new Set<string>();
@@ -2111,7 +1817,7 @@ Deno.serve(async (req) => {
             .from("subscriptions")
             .select("raw_data")
             .eq("type", "proxyfbflix")
-            .in("status", ["active", "expiring"]);
+            .or("status.in.(active,expiring),raw_data->>security_hold.eq.true");
 
           const assignedIds = new Set<string>();
           for (const s of (allActiveSubs || [])) {
@@ -2327,14 +2033,11 @@ Deno.serve(async (req) => {
        const { order_id, total, product_id, quantity: gbQty, target_city } = params as {
          order_id: string; total: number; product_id?: string; quantity?: number; target_city?: string;
        };
-      const gb = gbQty || 1;
-      if (!order_id || total === undefined) throw new Error("order_id e total são obrigatórios");
-
-      // 1. Check balance
-      const { data: profile, error: profileErr } = await supabaseAdmin
-        .from("profiles").select("balance").eq("user_id", user.id).single();
-      if (profileErr || !profile) throw new Error("Perfil não encontrado");
-      if (profile.balance < total) throw new Error("Saldo insuficiente");
+      const verified=await assertProxyProductOrder(supabaseAdmin,{userId:user?.id,orderId:order_id,productId:product_id,quantity:gbQty,kind:"rotating"});
+      const gb=verified.quantity;
+      await ensureProxyPurchasePaid(supabaseAdmin,{userId:user.id,orderId:order_id,requireExistingPayment:params.skip_balance_debit===true});
+      const rotatingClaim=await paidProxyClaim(supabaseAdmin,{userId:user.id,orderId:order_id,productId:verified.product.id,quantity:gb,kind:"rotating"});
+      if(rotatingClaim.already_allocated) return new Response(JSON.stringify({success:true,already_allocated:true}),{headers:{...corsHeaders,"Content-Type":"application/json"}});
 
       // 2. Fetch rotating proxy credentials from backbone proxy list
       const countryCode = "BR";
@@ -2399,27 +2102,14 @@ Deno.serve(async (req) => {
           country_code: "BR",
           gb_purchased: gb,
           gb_used: 0,
+          order_id,
         },
       });
       if (subErr) throw new Error(`Erro ao criar assinatura: ${subErr.message}`);
 
-      // 4. Debit balance
-      const newBalance = profile.balance - total;
-      await supabaseAdmin.from("profiles").update({ balance: newBalance }).eq("user_id", user.id);
-
-      // 5. Wallet transaction
-      const { data: orderData } = await supabaseAdmin.from("orders").select("code").eq("id", order_id).single();
-      await supabaseAdmin.from("wallet_transactions").insert({
-        user_id: user.id, type: "purchase",
-        title: `Compra #${orderData?.code || order_id}`,
-        amount: -total, balance_after: newBalance, reference_id: order_id,
-      });
-
-      // 6. Update order
-      await supabaseAdmin.from("orders").update({
-        status: "completed", payment_method: "saldo", total,
-      }).eq("id", order_id);
-
+      // Debit and receipt were recorded atomically before provisioning.
+      const {data:orderData}=await supabaseAdmin.from("orders").select("code").eq("id",order_id).single();
+      await completeProxyClaim(supabaseAdmin,order_id,verified.product.id,"rotating");
       // 7. Update order items delivery_data
       const { data: ois } = await supabaseAdmin.from("order_items").select("id").eq("order_id", order_id);
       if (ois) {
@@ -2434,7 +2124,7 @@ Deno.serve(async (req) => {
       const clientName = (await supabaseAdmin.from("profiles").select("full_name").eq("user_id", user.id).single())?.data?.full_name || "Cliente";
       await supabaseAdmin.from("notifications").insert({
         title: `Proxy Rotativo BR (${gb}GB)`,
-        message: `${clientName} • R$ ${Number(total).toFixed(2)} • ${gb}GB • Pedido #${orderData?.code || ""}`,
+        message: `${clientName} • R$ ${Number(verified.order.total).toFixed(2)} • ${gb}GB • Pedido #${orderData?.code || ""}`,
         type: "order", global: true,
       });
 
@@ -2672,8 +2362,9 @@ Deno.serve(async (req) => {
       };
       if (!subscription_name) throw new Error("subscription_name é obrigatório");
 
+      if(auto_renew_user_id&&!callerAdmin) throw new Error("Renovação de outra conta não autorizada");
       const targetUserId = auto_renew_user_id || user?.id;
-      if (!targetUserId) throw new Error("Usuário não identificado");
+      if (!targetUserId||!await activeProxyUser(supabaseAdmin,targetUserId)) throw new Error("Usuário não identificado");
 
       // 1. Find the subscription in DB (search proxybr first, then webshare)
       let existingSub: any = null;
@@ -2714,13 +2405,17 @@ Deno.serve(async (req) => {
           }
         }
       }
-      if (!existingSub) throw new Error("Assinatura não encontrada");
+      if (!existingSub||existingSub.user_id!==targetUserId||proxyHeld(existingSub)) throw new Error("Assinatura indisponível");
 
       const isExistingWebshareRenewal = ["webshare", "webshare_rotating", "proxyfbflix", "proxyfbflix_rotating"].includes(existingSub.type);
 
       // For single-proxy subs or non-exploded, check if still active
       // Allow renewal when ≤3 days remaining (status "expiring" in frontend)
-      const isMultiProxy = (total_proxies || 0) > 1;
+      const providerProxyCount=Array.isArray(existingSub.raw_data?.proxies?.data)?existingSub.raw_data.proxies.data.length:1;
+      const isMultiProxy=providerProxyCount>1;
+      if(isMultiProxy && (!Number.isInteger(proxy_index)||Number(proxy_index)<1||Number(proxy_index)>providerProxyCount)) throw new Error("Índice de proxy inválido");
+      if(isMultiProxy && existingSub.raw_data?.migrated_proxies?.includes(proxy_index)) throw new Error("Proxy já migrado");
+      if(!isMultiProxy && proxy_index && Number(proxy_index)!==1) throw new Error("Índice de proxy inválido");
       if (!isMultiProxy) {
         if (!["expired", "cancelled"].includes(existingSub.status) && existingSub.end_date) {
           const endDate = new Date(existingSub.end_date);
@@ -2886,7 +2581,7 @@ Deno.serve(async (req) => {
         // Get assigned proxy IDs once, then scan Webshare pages until we find the first valid match.
         const { data: existSubs } = await supabaseAdmin
           .from("subscriptions").select("raw_data")
-          .eq("type", "proxyfbflix").in("status", ["active", "expiring"]);
+          .eq("type", "proxyfbflix").or("status.in.(active,expiring),raw_data->>security_hold.eq.true");
 
         const assignedIds = new Set<string>();
         for (const s of (existSubs || [])) {
@@ -2932,6 +2627,8 @@ Deno.serve(async (req) => {
         };
       }
 
+      // Debit once under a database lock before creating/extending any subscription.
+      const renewalOrderId=await reserveProxyRenewal(supabaseAdmin,{userId:targetUserId,subscriptionId:existingSub.id,observedEnd:existingSub.end_date||null,proxyIndex:isMultiProxy?Number(proxy_index):0,amount:Math.round(renewalPrice*100)/100});
       // 6. For multi-proxy subs, CREATE a new row; for single-proxy, UPDATE the existing row
       if (isMultiProxy) {
         // Create a new Webshare subscription for this specific proxy
@@ -2955,9 +2652,9 @@ Deno.serve(async (req) => {
         // Track migrated proxies on the original sub
         const migratedProxies = raw.migrated_proxies || [];
         migratedProxies.push(proxy_index || 1);
-        const allMigrated = migratedProxies.length >= (total_proxies || 1);
+        const allMigrated = new Set(migratedProxies).size >= providerProxyCount;
 
-        await supabaseAdmin
+        const {error:migrationUpdateError}=await supabaseAdmin
           .from("subscriptions")
           .update({
             raw_data: { ...raw, migrated_proxies: migratedProxies },
@@ -2965,6 +2662,7 @@ Deno.serve(async (req) => {
             updated_at: new Date().toISOString(),
           })
           .eq("id", existingSub.id);
+        if(migrationUpdateError) throw new Error("Renovação registrada; revisão do suporte necessária");
       } else {
         // Single proxy: update in-place
         let renewalUpdate = supabaseAdmin
@@ -2993,19 +2691,7 @@ Deno.serve(async (req) => {
         if (!renewedRow) throw new Error("A assinatura já foi atualizada. Recarregue antes de tentar novamente.");
       }
 
-      // 7. Debit wallet
-      const newBalance = profile.balance - renewalPrice;
-      await supabaseAdmin.from("profiles").update({ balance: newBalance }).eq("user_id", targetUserId);
-
-      // 8. Record wallet transaction
-      await supabaseAdmin.from("wallet_transactions").insert({
-        user_id: targetUserId,
-        type: "purchase",
-        title: `Renovação Proxy FBFlix ${subscription_name}${isMultiProxy ? `#${proxy_index || 1}` : ''}`,
-        amount: -renewalPrice,
-        balance_after: newBalance,
-        reference_id: existingSub.id,
-      });
+      await completeProxyRenewal(supabaseAdmin,renewalOrderId);
 
       // 9. Admin notification
       const clientName = profile.full_name || "Cliente";
@@ -3104,7 +2790,7 @@ Deno.serve(async (req) => {
         .from("subscriptions")
         .select("id, raw_data")
         .eq("type", "webshare_rotating")
-        .in("status", ["active", "expiring"]);
+        .or("status.in.(active,expiring),raw_data->>security_hold.eq.true");
 
       let updated = 0;
       for (const sub of (rotatingSubs || [])) {
@@ -3132,29 +2818,7 @@ Deno.serve(async (req) => {
     }
 
     // SECTION: INTERNAL: DELETE WEBSHARE PROXY
-    if (action === "internal-delete-webshare-proxy") {
-      const supabaseInternal = createClient(
-        Deno.env.get("SUPABASE_URL")!,
-        Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
-      );
-
-      const { fbflix_proxy_id } = bodyClone;
-      if (!fbflix_proxy_id) throw new Error("fbflix_proxy_id é obrigatório");
-
-      // Delete the proxy from Webshare API
-      const resp = await webFetch(`/proxy/list/${fbflix_proxy_id}/`, WEBSHARE_API_KEY, "DELETE");
-      
-      // 204 = success, 404 = already deleted
-      if (resp.status !== 204 && resp.status !== 404) {
-        const text = await resp.text();
-        throw new Error(`Webshare delete error [${resp.status}]: ${text.slice(0, 200)}`);
-      }
-
-      console.log(`[internal-delete-proxy] Deleted Webshare proxy ${fbflix_proxy_id} (status=${resp.status})`);
-      return new Response(JSON.stringify({ success: true, fbflix_proxy_id, status: resp.status }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
+    if(action==="internal-delete-webshare-proxy") return proxyError("Revogação do fornecedor requer fluxo administrativo documentado",403,corsHeaders);
 
     // SECTION: SYNC PROXY CREDENTIALS FROM WEBSHARE
     if (action === "sync-proxyfbflix-proxy-credentials") {
@@ -3167,7 +2831,8 @@ Deno.serve(async (req) => {
         .eq("id", sSubId)
         .single();
 
-      if (!sub) throw new Error("Assinatura não encontrada");
+      if(!eligibleProxySubscription(sub)) throw new Error("Assinatura indisponível");
+      if(sub.user_id!==user?.id&&!callerAdmin) throw new Error("Sem permissão");
       const raw = (sub.raw_data || {}) as Record<string, any>;
       const fbflixId = raw.fbflix_proxy_id || raw.webshare_proxy_id;
       if (!fbflixId) throw new Error("Este proxy não possui um ID de fornecedor vinculado");
@@ -3202,7 +2867,7 @@ Deno.serve(async (req) => {
             .from("subscriptions")
             .select("raw_data")
             .eq("type", "proxyfbflix")
-            .in("status", ["active", "expiring"])
+            .or("status.in.(active,expiring),raw_data->>security_hold.eq.true")
             .neq("id", sSubId);
 
           const assignedIds = new Set<string>();
