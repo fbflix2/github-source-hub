@@ -11,7 +11,7 @@ import { Copy, Check, Search, ChevronLeft, ChevronRight, Server, RefreshCw, Aler
 import { toast } from "sonner";
 
 const PAGE_SIZE = 25;
-const ACTIVE_STATUSES = ["active", "expiring"] as const;
+const OCCUPIED_STATUSES = ["active", "expiring", "processing", "past_due", "grace"] as const;
 
 type ProxyRecord = {
   id: string | number;
@@ -39,11 +39,22 @@ type SubscriptionRow = {
 
 const normalizeProxyId = (value: unknown) => String(value ?? "").trim();
 
-const isStillOccupying = (subscription: ProxyFbflixSubscription) => {
-  const proxyId = normalizeProxyId(subscription.raw_data?.proxyfbflix_proxy_id);
-  if (!proxyId) return false;
-  if (!subscription.end_date) return true;
-  return new Date(subscription.end_date).getTime() >= Date.now();
+// Same identifiers used by the inventory reservation trigger. A quarantined
+// ID/IP is unavailable even when its subscription has been cancelled/expired.
+const occupiedKeys = (raw: Record<string,any> | null) => {
+  const keys = new Set<string>();
+  if (!raw) return keys;
+  const nested = [raw, ...(Array.isArray(raw.proxies?.data) ? raw.proxies.data : []),
+    ...(Array.isArray(raw.subscription?.proxies?.data) ? raw.subscription.proxies.data : [])];
+  for (const item of nested) {
+    for (const value of [item?.fbflix_proxy_id,item?.webshare_proxy_id,item?.proxyfbflix_proxy_id,item?.proxy_id,item?.id]) {
+      if (normalizeProxyId(value)) keys.add("id:"+normalizeProxyId(value));
+    }
+    for (const value of [item?.proxy_address,item?.ip,item?.parsed?.ip]) {
+      if (normalizeProxyId(value)) keys.add("ip:"+normalizeProxyId(value).toLowerCase());
+    }
+  }
+  return keys;
 };
 
 export default function ProxyAvailableTab() {
@@ -79,14 +90,14 @@ export default function ProxyAvailableTab() {
     retry: 1,
   });
 
-  // Fetch ACTIVE sold proxy IDs only (active/expiring status)
+  // Fetch allocated and quarantined identifiers, including cancelled holds.
   const {
     data: wsSubs = [],
     isLoading: subsLoading,
     error: subsError,
     refetch: refetchSubs,
   } = useQuery<ProxyFbflixSubscription[]>({
-    queryKey: ["proxyfbflix-active-subs-for-available-v2"],
+    queryKey: ["proxyfbflix-active-subs-for-available-v3"],
     enabled: canLoad,
     queryFn: async () => {
       let all: ProxyFbflixSubscription[] = [];
@@ -97,8 +108,8 @@ export default function ProxyAvailableTab() {
         const { data, error } = await supabase
           .from("subscriptions")
           .select("id, status, end_date, raw_data")
-          .in("type", ["proxyfbflix", "webshare"])
-          .in("status", [...ACTIVE_STATUSES])
+          .or(`status.in.(${OCCUPIED_STATUSES.join(",")}),raw_data->>security_hold.eq.true`)
+          .order("id",{ascending:true})
           .range(from, from + ps - 1);
 
         if (error) throw new Error(error.message);
@@ -117,24 +128,32 @@ export default function ProxyAvailableTab() {
         from += ps;
       }
 
-      return all.filter(isStillOccupying);
+      return all;
     },
     staleTime: 60_000,
     retry: 1,
   });
 
-  const soldProxyIds = useMemo(() => {
-    const ids = new Set<string>();
-    wsSubs.forEach(s => {
-      const proxyId = normalizeProxyId(s.raw_data?.proxyfbflix_proxy_id);
-      if (proxyId) ids.add(proxyId);
-    });
-    return ids;
+  const unavailableKeys = useMemo(() => {
+    const keys = new Set<string>();
+    wsSubs.forEach(s => occupiedKeys(s.raw_data).forEach(key=>keys.add(key)));
+    return keys;
   }, [wsSubs]);
 
   const availableProxies = useMemo(() => {
-    return allProxies.filter(proxy => !soldProxyIds.has(normalizeProxyId(proxy.id)));
-  }, [allProxies, soldProxyIds]);
+    if (subsError || subsLoading) return [];
+    return allProxies.filter(proxy =>
+      !unavailableKeys.has("id:"+normalizeProxyId(proxy.id)) &&
+      !unavailableKeys.has("ip:"+normalizeProxyId(proxy.proxy_address).toLowerCase()));
+  }, [allProxies, unavailableKeys, subsError, subsLoading]);
+
+  const pendingReclaims = useMemo(() => {
+    const keys = new Set<string>();
+    wsSubs.filter(s=>s.raw_data?.admin_reclaimed === true && String(s.raw_data?.security_hold)==="true")
+      .forEach(s=>occupiedKeys(s.raw_data).forEach(key=>keys.add(key)));
+    return allProxies.filter(p=>keys.has("id:"+normalizeProxyId(p.id)) ||
+      keys.has("ip:"+normalizeProxyId(p.proxy_address).toLowerCase())).length;
+  },[wsSubs,allProxies]);
 
   const { br, us } = useMemo(() => {
     const term = search.toLowerCase();
@@ -291,6 +310,15 @@ export default function ProxyAvailableTab() {
           <CardContent className="flex items-center gap-3 p-4 text-sm text-muted-foreground">
             <AlertCircle className="size-4 text-destructive" />
             {loadError}
+          </CardContent>
+        </Card>
+      )}
+
+      {pendingReclaims > 0 && (
+        <Card className="border-amber-500/30 bg-card/60">
+          <CardContent className="flex items-center gap-3 p-4 text-sm text-muted-foreground">
+            <AlertCircle className="size-4 text-amber-500" />
+            {pendingReclaims} proxy(s) recolhido(s) aguardando revogação no fornecedor, fora da prateleira.
           </CardContent>
         </Card>
       )}

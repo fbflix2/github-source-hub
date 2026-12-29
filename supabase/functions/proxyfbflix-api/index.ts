@@ -1,3 +1,4 @@
+import { adminProxyReclaim } from "../_shared/admin-proxy-reclaim.ts";
 import { guardStaffMfa } from "../_shared/staff-mfa.ts";
 import { signupWhatsAppGuard } from "../_shared/signup-whatsapp-guard.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -1897,6 +1898,10 @@ Deno.serve(async (req) => {
         old_proxy: maintOldProxy,
         new_proxy: `${maintNewProxy.proxy_address}:${maintNewProxy.port}`,
       }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
+    if (action === "admin-cancel-proxy-preview" || action === "admin-cancel-proxy") {
+      return adminProxyReclaim({action,params,supabaseAdmin,verifiedUserJwt,callerAdmin,user,corsHeaders});
     }
 
     // SECTION: ADMIN: UPDATE SUBSCRIPTION RAW_DATA

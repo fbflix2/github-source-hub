@@ -10,6 +10,8 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
+import { getStoredAdminAccessToken, isImpersonationTab } from "@/lib/admin-session";
+import { readImpersonationContext } from "@/lib/impersonation-context";
 import { differenceInDays, parseISO, format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import type { ProxySubscription } from "@/pages/Subscriptions";
@@ -54,6 +56,36 @@ export default function SubscriptionManage() {
   const isProxyFbflix = !!proxyfbflixSub || (sub as any)?.provider === "proxyfbflix";
   const isRotating = !!(sub as any)?.is_rotating;
   const combinedLoading = isLoading || wsLoading;
+
+  const [cancelProxyOpen, setCancelProxyOpen] = useState(false);
+  const [cancelProxyBusy, setCancelProxyBusy] = useState(false);
+  const targetId = readImpersonationContext().target;
+  const subscriptionId = typeof sub?.id === "string" ? sub.id : null;
+  const canPreviewReclaim = isImpersonationTab() && !!targetId && !!subscriptionId &&
+    isProxyFbflix && !isRotating && !code?.includes("__proxy_") &&
+    ["active", "expiring"].includes(sub?.status || "");
+  const invokeAdminReclaim = async (action: string, confirm = false) => {
+    if (!targetId || !subscriptionId) throw new Error("Cliente ou assinatura não identificados");
+    const admin = await getStoredAdminAccessToken();
+    if (!admin) throw new Error("Entre novamente no painel administrativo.");
+    const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/proxyfbflix-api`, {
+      method:"POST", headers:{
+        "Content-Type":"application/json",
+        apikey:import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+        Authorization:`Bearer ${admin.token}`,
+      },
+      body: JSON.stringify({action, subscription_id:subscriptionId, target_user_id:targetId, confirm}),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result?.error || "Não foi possível validar a operação");
+    return result;
+  };
+  const {data: reclaimPreview} = useQuery({
+    queryKey:["admin-proxy-reclaim-preview",targetId,subscriptionId],
+    enabled:canPreviewReclaim,
+    queryFn:()=>invokeAdminReclaim("admin-cancel-proxy-preview"),
+    retry:false, staleTime:30_000, refetchOnWindowFocus:false,
+  });
 
   // Fetch the price: first try order_items, then fallback to product catalog price
   const { data: customerPrice } = useQuery({
@@ -767,6 +799,42 @@ export default function SubscriptionManage() {
               <span className="material-symbols-outlined text-primary text-base">bolt</span>
               Ações Rápidas
             </h2>
+            {canPreviewReclaim && reclaimPreview?.eligible === true && (
+              <>
+                <Button variant="destructive" size="sm" className="w-full justify-start gap-2 text-xs h-8"
+                  onClick={()=>setCancelProxyOpen(true)} disabled={cancelProxyBusy}>
+                  <span className="material-symbols-outlined text-sm">cancel</span>Cancelar e recolher proxy
+                </Button>
+                <Dialog open={cancelProxyOpen} onOpenChange={open=>{if(!cancelProxyBusy)setCancelProxyOpen(open);}}>
+                  <DialogContent>
+                    <DialogHeader><DialogTitle>Cancelar proxy do cliente?</DialogTitle></DialogHeader>
+                    <p className="text-sm text-muted-foreground">
+                      O proxy sairá das assinaturas do cliente, a renovação será desativada e o histórico será preservado.
+                      Ele ficará bloqueado para revenda até a revogação ou substituição no fornecedor. Nenhum reembolso ou cobrança será realizado.
+                    </p>
+                    <div className="flex justify-end gap-2">
+                      <Button variant="outline" disabled={cancelProxyBusy} onClick={()=>setCancelProxyOpen(false)}>Voltar</Button>
+                      <Button variant="destructive" disabled={cancelProxyBusy} onClick={async()=>{
+                        if(cancelProxyBusy)return;
+                        setCancelProxyBusy(true);
+                        try {
+                          const result=await invokeAdminReclaim("admin-cancel-proxy",true);
+                          if(!result?.success || result.status!=="cancelled") throw new Error("Cancelamento não confirmado");
+                          setCancelProxyOpen(false);
+                          await queryClient.invalidateQueries({queryKey:["proxyfbflix-subscriptions"]});
+                          queryClient.invalidateQueries({queryKey:["proxyfbflix-revenue-subs"]});
+                          queryClient.invalidateQueries({queryKey:["proxyfbflix-active-subs-for-available-v3"]});
+                          toast.success("Assinatura cancelada. Proxy em quarentena até revogação do fornecedor.");
+                          navigate("/subscriptions");
+                        } catch(error:any) {toast.error(error?.message || "Não foi possível cancelar");}
+                        finally{setCancelProxyBusy(false);}
+                      }}>{cancelProxyBusy?"Cancelando...":"Confirmar cancelamento"}</Button>
+                    </div>
+                  </DialogContent>
+                </Dialog>
+              </>
+            )}
+
             {sub.proxy && (
               <Button variant="outline" size="sm" className="w-full justify-start gap-2 text-xs h-8" onClick={() => {
                 const proxyData = sub.proxy as any;
