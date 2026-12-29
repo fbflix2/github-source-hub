@@ -150,6 +150,9 @@ export function useProxyFbflixSubscriptions() {
       const results: any[] = [];
       for (const sub of (data || [])) {
         const raw = (sub.raw_data || {}) as Record<string, any>;
+        // Administrative reclamation is hidden only from the customer-facing
+        // inventory; the original subscription stays in the admin audit.
+        if (sub.status === "cancelled" && raw.admin_reclaimed === true) continue;
         const productInfo = sub.products as any;
         const isRotating = sub.type === "proxyfbflix_rotating";
         const productName = productInfo?.name || raw.product_name || (isRotating ? "Proxy Rotativo BR" : "Proxy Residencial");
